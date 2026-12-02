@@ -172,6 +172,31 @@ class TelemetryRowTests(unittest.TestCase):
         telemetry.update_scheduler(active=3, pending=0, last_launch=16.0)
         self.assertTrue(telemetry.format_line().endswith('draining'))
 
+        telemetry.update_scheduler(active=1, pending=2, last_launch=16.0, paused=1, paused_reason='cpu')
+        paused_line = telemetry.format_line()
+        self.assertIn('auto 1/3 (1p, 2q)', paused_line)
+        self.assertTrue(paused_line.endswith('paused: cpu'))
+
+    def test_status_board_renders_paused_row_and_freezes_eta(self):
+        board = pshrink.StatusBoard(True, 2)
+        board.start('a.mkv', 1)
+        board.duration('a.mkv', 100)
+        board.progress('a.mkv', {'out_time_us': '50000000', 'speed': '2.0x'})
+        board.start('b.mkv', 2)
+        board.duration('b.mkv', 100)
+        board.progress('b.mkv', {'out_time_us': '25000000', 'speed': '2.0x'})
+        board.set_paused('b.mkv', True)
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((100, 10))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        lines = output.getvalue().splitlines()
+        self.assertIn('2.000x', lines[0])
+        self.assertIn('ETA 00:00:25', lines[0])
+        self.assertIn('paused', lines[1])
+        self.assertIn('ETA --:--:--', lines[1])
+        self.assertEqual(lines[0].index('a.mkv'), lines[1].index('b.mkv'))
+
     def test_status_board_renders_telemetry_on_last_row_even_with_overflow(self):
         gib = 1024 ** 3
         telemetry = pshrink.AutoTelemetry(
@@ -463,6 +488,274 @@ with open(sys.argv[-2], 'w') as f:
         # Job #1 launched immediately while job #2 was still held back during the 15s settling window.
         commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
         self.assertEqual(len(commands), 1)
+
+
+class PauseResumeTests(unittest.TestCase):
+    def test_hysteresis_thresholds(self):
+        gib = 1024 ** 3
+        self.assertIsNone(pshrink.overload_reason(0.89, 14.9, 2 * gib))
+        self.assertEqual(pshrink.overload_reason(0.90, 0.0, 10 * gib), 'cpu')
+        self.assertEqual(pshrink.overload_reason(0.50, 15.0, 10 * gib), 'psi')
+        self.assertEqual(pshrink.overload_reason(0.50, 0.0, 2 * gib - 1), 'mem')
+
+        self.assertFalse(pshrink.can_resume_paused(0.70, 0.0, 10 * gib, 2 * gib))
+        self.assertFalse(pshrink.can_resume_paused(0.50, 10.0, 10 * gib, 2 * gib))
+        self.assertFalse(pshrink.can_resume_paused(0.50, 5.0, 4 * gib - 1, 2 * gib))
+        self.assertTrue(pshrink.can_resume_paused(0.69, 9.9, 4 * gib, 2 * gib))
+
+    def test_controller_sigstop_and_sigcont_real_processes(self):
+        board = pshrink.StatusBoard(False, 2)
+        board.start('a.mkv', 1)
+        board.start('b.mkv', 2)
+        controller = pshrink.ActiveJobController(board=board)
+        p1 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        p2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            controller.register('a.mkv', p1)
+            controller.register('b.mkv', p2)
+            self.assertEqual(controller.pause_newest('cpu'), 'b.mkv')
+            self.assertEqual(controller.counts(), (1, 1))
+            self.assertTrue(board.rows['b.mkv']['paused'])
+            # Never pauses the last remaining running job.
+            self.assertIsNone(controller.pause_newest('cpu'))
+
+            # Verify p2 is actually stopped in /proc/<pid>/stat ('T').
+            deadline = time.monotonic() + 2.0
+            state = None
+            while time.monotonic() < deadline:
+                stat = Path(f'/proc/{p2.pid}/stat').read_text()
+                state = stat[stat.rindex(')') + 2:].split()[0]
+                if state == 'T':
+                    break
+                time.sleep(0.01)
+            self.assertEqual(state, 'T')
+
+            self.assertEqual(controller.resume_oldest(), 'b.mkv')
+            self.assertEqual(controller.counts(), (2, 0))
+            self.assertFalse(board.rows['b.mkv']['paused'])
+        finally:
+            controller.resume_all()
+            for proc in (p1, p2):
+                proc.terminate()
+                proc.wait(timeout=2)
+
+    def test_adaptive_pauses_under_overload_and_resumes_on_headroom(self):
+        gib = 1024 ** 3
+        clock = [0.0]
+        lock = threading.Lock()
+        remaining = {}
+        last_tick = [0.0]
+        events = []
+
+        class FakeProc:
+            def __init__(self, path):
+                self.path = path
+                self.paused = False
+
+            def send_signal(self, sig):
+                with lock:
+                    if sig == signal.SIGSTOP:
+                        self.paused = True
+                        events.append(('pause', clock[0], self.path))
+                    elif sig == signal.SIGCONT:
+                        self.paused = False
+                        events.append(('resume', clock[0], self.path))
+
+        controller = pshrink.ActiveJobController()
+
+        def advance_work(new_t):
+            dt = new_t - last_tick[0]
+            if dt > 0:
+                for p, (rem, proc) in list(remaining.items()):
+                    if not proc.paused:
+                        remaining[p] = (max(0.0, rem - dt), proc)
+            last_tick[0] = new_t
+
+        def worker_fn(path, number):
+            proc = FakeProc(path)
+            with lock:
+                remaining[path] = (100.0, proc)
+                events.append(('start', clock[0], path))
+            controller.register(path, proc)
+            try:
+                while True:
+                    with lock:
+                        if path not in remaining or remaining[path][0] <= 0.0:
+                            break
+                    time.sleep(0.001)
+            finally:
+                controller.unregister(path, proc)
+            return True
+
+        def wait_fn(futures, timeout=None, return_when=FIRST_COMPLETED):
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with lock:
+                    if all(p in remaining for p in futures.values()):
+                        break
+                time.sleep(0.001)
+
+            with lock:
+                running_rems = [rem for rem, proc in remaining.values() if not proc.paused]
+                next_finish = clock[0] + min(running_rems) if running_rems else clock[0] + 1000.0
+            if timeout is None or clock[0] + timeout >= next_finish:
+                with lock:
+                    advance_work(next_finish)
+                    clock[0] = next_finish
+                    finished = {p for p, (rem, _) in remaining.items() if rem <= 0.0}
+                    for p in finished:
+                        remaining.pop(p)
+                        events.append(('end', clock[0], p))
+                done = {f for f, p in futures.items() if p in finished}
+                for f in done:
+                    f.result()
+                return done, set(futures) - done
+
+            with lock:
+                advance_work(clock[0] + timeout)
+                clock[0] += timeout
+            return set(), set(futures)
+
+        cpu_counter = [0]
+
+        def cpu_fn():
+            t = clock[0]
+            # Low load until t=25, sustained overload (>=90%) during [25, 45), drops at t>=45.
+            if t < 25.0:
+                busy = 0.30
+            elif t < 45.0:
+                busy = 0.95
+            else:
+                busy = 0.40
+            total = cpu_counter[0] * 1000
+            idle = int(round(cpu_counter[0] * 1000 * (1.0 - busy)))
+            cpu_counter[0] += 1
+            return total, idle
+
+        failures = pshrink.run_adaptive(
+            ['1.mkv', '2.mkv', '3.mkv'],
+            worker_fn,
+            max_workers=3,
+            mem_per_job=2 * gib,
+            ramp_interval=15.0,
+            sample_window=5.0,
+            pause_hold=10.0,
+            poll_interval=2.0,
+            clock_fn=lambda: clock[0],
+            cpu_fn=cpu_fn,
+            psi_fn=lambda: 1.0,
+            mem_fn=lambda: 32 * gib,
+            wait_fn=wait_fn,
+            controller=controller,
+        )
+        self.assertEqual(failures, 0)
+        self.assertIn(('pause', 40.0, '2.mkv'), events)
+        self.assertIn(('resume', 55.0, '2.mkv'), events)
+        # Job 3 only starts after paused job 2 is resumed and another settling window passes.
+        start_3 = next(t for kind, t, p in events if kind == 'start' and p == '3.mkv')
+        self.assertEqual(start_3, 70.0)
+
+    def test_resumes_paused_job_immediately_if_last_running_job_finishes(self):
+        gib = 1024 ** 3
+        clock = [0.0]
+        lock = threading.Lock()
+        remaining = {}
+        last_tick = [0.0]
+        events = []
+
+        class FakeProc:
+            def __init__(self, path):
+                self.path = path
+                self.paused = False
+
+            def send_signal(self, sig):
+                with lock:
+                    if sig == signal.SIGSTOP:
+                        self.paused = True
+                        events.append(('pause', clock[0], self.path))
+                    elif sig == signal.SIGCONT:
+                        self.paused = False
+                        events.append(('resume', clock[0], self.path))
+
+        controller = pshrink.ActiveJobController()
+
+        def advance_work(new_t):
+            dt = new_t - last_tick[0]
+            if dt > 0:
+                for p, (rem, proc) in list(remaining.items()):
+                    if not proc.paused:
+                        remaining[p] = (max(0.0, rem - dt), proc)
+            last_tick[0] = new_t
+
+        def worker_fn(path, number):
+            proc = FakeProc(path)
+            with lock:
+                remaining[path] = (50.0 if path == '1.mkv' else 60.0, proc)
+            controller.register(path, proc)
+            try:
+                while True:
+                    with lock:
+                        if path not in remaining or remaining[path][0] <= 0.0:
+                            break
+                    time.sleep(0.001)
+            finally:
+                controller.unregister(path, proc)
+            return True
+
+        def wait_fn(futures, timeout=None, return_when=FIRST_COMPLETED):
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with lock:
+                    if all(p in remaining for p in futures.values()):
+                        break
+                time.sleep(0.001)
+            with lock:
+                running_rems = [rem for rem, proc in remaining.values() if not proc.paused]
+                next_finish = clock[0] + min(running_rems) if running_rems else clock[0] + 1000.0
+            if timeout is None or clock[0] + timeout >= next_finish:
+                with lock:
+                    advance_work(next_finish)
+                    clock[0] = next_finish
+                    finished = {p for p, (rem, _) in remaining.items() if rem <= 0.0}
+                    for p in finished:
+                        remaining.pop(p)
+                done = {f for f, p in futures.items() if p in finished}
+                for f in done:
+                    f.result()
+                return done, set(futures) - done
+            with lock:
+                advance_work(clock[0] + timeout)
+                clock[0] += timeout
+            return set(), set(futures)
+
+        cpu_counter = [0]
+
+        def cpu_fn():
+            busy = 0.30 if clock[0] < 25.0 else 0.95
+            total = cpu_counter[0] * 1000
+            idle = int(round(cpu_counter[0] * 1000 * (1.0 - busy)))
+            cpu_counter[0] += 1
+            return total, idle
+
+        failures = pshrink.run_adaptive(
+            ['1.mkv', '2.mkv'],
+            worker_fn,
+            max_workers=2,
+            mem_per_job=2 * gib,
+            ramp_interval=15.0,
+            sample_window=5.0,
+            pause_hold=10.0,
+            poll_interval=2.0,
+            clock_fn=lambda: clock[0],
+            cpu_fn=cpu_fn,
+            psi_fn=lambda: 20.0 if clock[0] >= 25.0 else 0.0,
+            mem_fn=lambda: 32 * gib,
+            wait_fn=wait_fn,
+            controller=controller,
+        )
+        self.assertEqual(failures, 0)
+        # Job 2 paused at 40.0, job 1 finished at 50.0, job 2 resumed immediately at 50.0 despite 95% CPU.
+        self.assertEqual(events, [('pause', 40.0, '2.mkv'), ('resume', 50.0, '2.mkv')])
 
 
 if __name__ == '__main__':
