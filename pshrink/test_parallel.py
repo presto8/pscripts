@@ -150,7 +150,7 @@ class TelemetryRowTests(unittest.TestCase):
         )
         telemetry.update_scheduler(active=1, pending=3, last_launch=0.0)
         first = telemetry.format_line()
-        self.assertEqual(first, ' auto 1/3 (3q)  cpu --%/80%  psi 1.5/15  mem 16.0G/4.0G  next 15s')
+        self.assertEqual(first, ' auto 1/3  cpu --%/80%  psi 1.5/15  mem 16.0G/4.0G  next 15s')
 
         # Within sample_interval (<1s), CPU baseline does not re-sample, countdown updates.
         now[0] = 0.4
@@ -159,7 +159,7 @@ class TelemetryRowTests(unittest.TestCase):
         # After >=1s, real-time CPU delta (300 busy out of 1000 -> 30%) and countdown update.
         now[0] = 2.0
         second = telemetry.format_line()
-        self.assertEqual(second, ' auto 1/3 (3q)  cpu 30%/80%  psi 1.5/15  mem 16.0G/4.0G  next 13s')
+        self.assertEqual(second, ' auto 1/3  cpu 30%/80%  psi 1.5/15  mem 16.0G/4.0G  next 13s')
 
         # Gate hold reason shows once settling window elapses.
         now[0] = 16.0
@@ -174,7 +174,7 @@ class TelemetryRowTests(unittest.TestCase):
 
         telemetry.update_scheduler(active=1, pending=2, last_launch=16.0, paused=1, paused_reason='cpu')
         paused_line = telemetry.format_line()
-        self.assertIn('auto 1/3 (1p, 2q)', paused_line)
+        self.assertIn('auto 1/3 (1p)', paused_line)
         self.assertTrue(paused_line.endswith('paused: cpu'))
 
     def test_status_board_renders_paused_row_and_freezes_eta(self):
@@ -219,7 +219,7 @@ class TelemetryRowTests(unittest.TestCase):
         lines = output.getvalue().splitlines()
         self.assertEqual(len(lines), 3)
         self.assertIn('+4 more', lines[1])
-        self.assertEqual(lines[-1], ' auto 2/4 (8q)  cpu --%/80%  psi --/15  mem 12.0G/5.0G  next 10s')
+        self.assertEqual(lines[-1], ' auto 2/4  cpu --%/80%  psi --/15  mem 12.0G/5.0G  next 10s')
 
 
 class AdaptiveSchedulerTests(unittest.TestCase):
