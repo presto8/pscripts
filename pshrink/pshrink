@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 """
 pshrink by Preston Hunt <me@prestonhunt.com>
@@ -15,7 +15,20 @@ import subprocess
 import sys
 import shutil
 import shlex
+import threading
 import time
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+
+PRINT_LOCK = threading.Lock()
+
+
+def say(*args, **kwargs):
+    """print() that keeps parallel workers from interleaving a line."""
+    kwargs.setdefault('flush', True)
+    with PRINT_LOCK:
+        print(*args, **kwargs)
 
 
 def parse_args():
@@ -35,8 +48,12 @@ def parse_args():
     parser.add_argument('--script', default=False, action='store_true', help='create script instead of running ffmpeg')
     parser.add_argument('--stereo', default=False, action='store_true', help="force stereo audio (downmix if more channels)")
     parser.add_argument('--idle', default=False, action='store_true', help='wait for 15 continuous minutes without other pshrink or ffmpeg processes before starting')
+    parser.add_argument('--parallel', default=1, type=int, help='number of videos to encode in parallel (default 1)')
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.parallel < 1:
+        parser.error('--parallel must be at least 1')
+    return args
 
 
 def main():
@@ -53,23 +70,46 @@ def main():
         # treat this as relative to 27 (positive or negative)
         ARGS.crf = 27 + ARGS.crf
 
-    for path in ARGS.paths:
-        if ARGS.auto:
-            streaminfo = get_stream_info(path)
-            streams = streaminfo.get('streams', [])
-            if audio_br := get_audio_bitrate(streams):
-                if audio_br > 110000:
-                    ARGS.opus = True
-            if wh := get_video_wh(streams):
-                if wh[1] > 1080:
-                    ARGS.vertical = 1080
-            # Mastroka only supports video, audio, and subtitle streams.  Drop
-            # any data tracks to avoid ffmpeg errors.
-            for track in get_data_tracks(streams):
-                ARGS.drop.append(track)
+    failures = 0
+    with ThreadPoolExecutor(max_workers=ARGS.parallel) as pool:
+        futures = {
+            pool.submit(shrink, path): path
+            for path in ARGS.paths
+            if not already_done(path)
+        }
+        for future in as_completed(futures):
+            path = futures[future]
+            try:
+                ok = future.result()
+            except Exception as e:
+                say(f"error for {path}: {e}")
+                ok = False
+            if not ok:
+                failures += 1
 
-        if not already_done(path):
-            shrink(path)
+    return failures
+
+
+def options_for(path) -> dict:
+    """Per-file options; ARGS is never mutated so files can run in parallel."""
+    vertical = ARGS.vertical
+    opus = ARGS.opus
+    drops = list(ARGS.drop)
+
+    if ARGS.auto:
+        streaminfo = get_stream_info(path)
+        streams = streaminfo.get('streams', [])
+        if audio_br := get_audio_bitrate(streams):
+            if audio_br > 110000:
+                opus = True
+        if wh := get_video_wh(streams):
+            if wh[1] > 1080 and (not vertical or vertical > 1080):
+                vertical = 1080
+        # Matroska only supports video, audio, and subtitle streams.  Drop
+        # any data tracks to avoid ffmpeg errors.
+        drops += get_data_tracks(streams)
+
+    return {'vertical': vertical, 'opus': opus, 'drops': drops}
 
 
 def other_tasks_running() -> bool:
@@ -129,22 +169,25 @@ def wait_until_idle():
 
 
 def already_done(path):
-    return path.endswith(".processed") or \
-        path.startswith("0,incomplete") or \
-        "pshrink" in path
+    name = os.path.basename(path)
+    return name.endswith(".processed") or \
+        name.startswith("0,incomplete") or \
+        "pshrink" in name
 
 
-def shrink(path: str):
+def shrink(path: str) -> bool:
+    "Returns True if the file was shrunk (or a script was requested)."
+    cfg = options_for(path)
     dirname = os.path.dirname(path) or "."
     basename = os.path.basename(path)
 
     opts = ["-i", path]
     slugs = []
 
-    if ARGS.vertical:
+    if cfg['vertical']:
         # ensure resolution is a multiple of 16 for optimal codec efficiency
-        opts += ["-vf", f"scale=h={ARGS.vertical}:force_original_aspect_ratio=decrease:force_divisible_by=16"]
-        slugs.append(f"{ARGS.vertical}p")
+        opts += ["-vf", f"scale=h={cfg['vertical']}:force_original_aspect_ratio=decrease:force_divisible_by=16"]
+        slugs.append(f"{cfg['vertical']}p")
 
     opts += [
         "-map", "0",                # copy all streams by default, but allow codec changes below to override this
@@ -154,7 +197,7 @@ def shrink(path: str):
         "-crf", f"{ARGS.crf}",       # default is 28, lower is higher quality
     ]
 
-    for stream in ARGS.drop:
+    for stream in cfg['drops']:
         opts += ["-map", f"-0:{stream}"]
 
     if ARGS.srt:
@@ -169,7 +212,7 @@ def shrink(path: str):
     if ARGS.crf != 27:
         slugs.append(f"crf{ARGS.crf}")
 
-    if ARGS.opus:
+    if cfg['opus']:
         opts += ["-c:a", "libopus"]
         # opts += ["-ac", "2"]  # downmix to 2 channels maximum
         slugs.append("opus")
@@ -179,8 +222,8 @@ def shrink(path: str):
     all_slugs = ".".join(slugs)
     ext = "mp4" if ARGS.mp4 else "mkv"
     output = f"{dirname}/{basename}.{all_slugs}.{ext}"
-    # Use .mkv for temp file otherwise the original container format will be used
-    temp = f"{dirname}/0,incomplete,{basename}.mkv"
+    # Match the output extension so ffmpeg picks the intended muxer.
+    temp = f"{dirname}/0,incomplete,{basename}.{ext}"
 
     if ARGS.slow:
         opts += ["-preset", "slow"]
@@ -197,15 +240,16 @@ def shrink(path: str):
             f.write("ffmpeg ")
             f.write(" ".join(escaped) + "\n")
         print(f"Script written to {script_name}")
-        return
+        return True
 
     if not run_ffmpeg(opts, env):
-        print(f"ffmpeg failed for: {path}")
-        return
+        say(f"ffmpeg failed for: {path}")
+        return False
 
     run_touch(path, temp)
     os.rename(temp, output)
     os.rename(path, f"{path}.processed")
+    return True
 
 
 def run_ffmpeg(opts, env) -> bool:
@@ -216,10 +260,10 @@ def run_ffmpeg(opts, env) -> bool:
         exe = ["ffmpeg", "-hide_banner"]
 
     cmd = exe + opts
-    print(cmd)
+    say(cmd)
     result = subprocess.run(cmd, env=env)
     if result.returncode != 0:
-        print(result)
+        say(result)
     return result.returncode == 0
 
 
@@ -275,7 +319,10 @@ if __name__ == '__main__':
         # Command-line arguments are considered as immutable constants of the
         # universe, and thus are globally available in this script.
         ARGS = parse_args()
-        main()
+        failures = main()
+        if failures:
+            print(f"{failures} file(s) failed", file=sys.stderr)
+            sys.exit(1)
     except Fail as f:
         print(*f.args, file=sys.stderr)
         sys.exit(1)
