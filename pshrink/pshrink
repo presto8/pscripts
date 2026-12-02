@@ -246,6 +246,15 @@ def shrink(path: str) -> bool:
         say(f"ffmpeg failed for: {path}")
         return False
 
+    if os.path.getsize(temp) >= os.path.getsize(path):
+        say(f"not smaller, keeping original: {path}")
+        os.remove(temp)
+        try:
+            os.remove(f"{dirname}/0,log,{basename}.log")
+        except FileNotFoundError:
+            pass
+        return True
+
     run_touch(path, temp)
     os.rename(temp, output)
     os.rename(path, f"{path}.processed")
