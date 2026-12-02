@@ -321,12 +321,7 @@ class AutoTelemetry:
         self.sample()
         now = self.clock_fn()
         with self.lock:
-            details = []
-            if self.paused:
-                details.append(f'{self.paused}p')
-            if self.pending:
-                details.append(f'{self.pending}q')
-            detail_str = f" ({', '.join(details)})" if details else ''
+            paused_str = f' ({self.paused}p)' if self.paused else ''
             cpu_str = f'{self.busy * 100:.0f}%' if self.busy is not None else '--%'
             cpu_lim = f'{AUTO_CPU_TARGET * 100:.0f}%'
             psi_str = f'{self.psi:.1f}' if self.psi is not None else '--'
@@ -349,7 +344,7 @@ class AutoTelemetry:
                 status = 'checking'
 
             return (
-                f' auto {self.active}/{self.max_workers}{detail_str}'
+                f' auto {self.active}/{self.max_workers}{paused_str}'
                 f'  cpu {cpu_str}/{cpu_lim}'
                 f'  psi {psi_str}/{psi_lim}'
                 f'  mem {mem_str}/{mem_lim}'
