@@ -41,8 +41,10 @@ class BoardTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             board.draw()
-        self.assertIn('00:00:05/00:00:10   50%  encoding    2.000x  a.mkv', output.getvalue())
-        self.assertIn('00:00:03/--:--:--   --%  encoding    1.000x  b.mkv', output.getvalue())
+        self.assertIn('1/2   50%    2.000x  ETA 00:00:03  a.mkv', output.getvalue())
+        self.assertIn('2/2   --%    1.000x  ETA --:--:--  b.mkv', output.getvalue())
+        self.assertNotIn('encoding', output.getvalue())
+        self.assertNotIn('00:00:05/00:00:10', output.getvalue())
         lines = output.getvalue().splitlines()
         self.assertEqual(lines[0].index('a.mkv'), lines[1].index('b.mkv'))
         board.progress('a.mkv', {'out_time_us': 'N/A'})
@@ -68,6 +70,30 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(pshrink.encoding_speed(value), '--.---x')
         self.assertEqual(pshrink.encoding_speed('0x'), '0.000x')
 
+    def test_eta_calculation_and_fallbacks(self):
+        row = {'duration': 100, 'seconds': 40, 'speed': '0.5x', 'state': 'encoding'}
+        self.assertEqual(pshrink.remaining_time(row), 120)
+        for speed in ('?', 'N/A', 'nan', 'inf', '0x', '-1x'):
+            self.assertIsNone(pshrink.remaining_time(dict(row, speed=speed)))
+        self.assertIsNone(pshrink.remaining_time(dict(row, duration=None)))
+        self.assertEqual(pshrink.remaining_time(dict(row, seconds=101)), 0)
+        self.assertEqual(pshrink.remaining_time(dict(row, state='finishing')), 0)
+        self.assertEqual(pshrink.remaining_time(dict(row, speed='2.3456x')), 26)
+
+    def test_eta_over_99_hours_keeps_columns_aligned(self):
+        board = pshrink.StatusBoard(True, 2)
+        for path, number, duration in [('a.mkv', 1, 360000), ('b.mkv', 2, 10)]:
+            board.start(path, number)
+            board.duration(path, duration)
+            board.progress(path, {'speed': '1x'})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            board.draw()
+        first, second = output.getvalue().splitlines()
+        self.assertIn('ETA 100:00:00', first)
+        self.assertIn('ETA  00:00:10', second)
+        self.assertEqual(first.index('a.mkv'), second.index('b.mkv'))
+
     def test_narrow_terminal_preserves_filename(self):
         board = pshrink.StatusBoard(True, 1)
         board.start('a.mkv', 1)
@@ -82,6 +108,7 @@ class BoardTests(unittest.TestCase):
         self.assertLess(len(line), 40)
         self.assertIn('50%', line)
         self.assertIn('0.123x', line)
+        self.assertNotIn('ETA', line)
 
     def test_overflow_and_safe_filename(self):
         board = pshrink.StatusBoard(True, 20)
@@ -190,7 +217,7 @@ with open(sys.argv[-2], 'w') as f:
         code, output = self.run_tty(['--parallel', '2', 'a.mkv', 'b.mkv'], resize=True)
         self.assertEqual(code, 0, output)
         self.assertRegex(output, rb'1/2 [^\n]*a.mkv\r\n 2/2 [^\n]*b.mkv')
-        self.assertRegex(output, rb'25%  encoding +2\.000x +a.mkv')
+        self.assertRegex(output, rb'1/2 +25% +2\.000x +ETA 00:00:04 +a.mkv')
         self.assertIn(b'50%', output)
         self.assertIn(b'\033[1A\033[2K', output)
         self.assertIn(b'done: a.mkv', output)
