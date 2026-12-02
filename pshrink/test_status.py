@@ -41,10 +41,47 @@ class BoardTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             board.draw()
-        self.assertIn('00:00:05/00:00:10  50% 2.0x', output.getvalue())
-        self.assertIn('b.mkv  00:00:03 1.0x', output.getvalue())
+        self.assertIn('00:00:05/00:00:10   50%  encoding    2.000x  a.mkv', output.getvalue())
+        self.assertIn('00:00:03/--:--:--   --%  encoding    1.000x  b.mkv', output.getvalue())
+        lines = output.getvalue().splitlines()
+        self.assertEqual(lines[0].index('a.mkv'), lines[1].index('b.mkv'))
         board.progress('a.mkv', {'out_time_us': 'N/A'})
         self.assertEqual(board.rows['a.mkv']['seconds'], 5)
+
+    def test_aligned_columns_and_speed_precision(self):
+        board = pshrink.StatusBoard(True, 100)
+        board.start('short.mkv', 1)
+        board.duration('short.mkv', 10)
+        board.progress('short.mkv', {'out_time_us': '5000000', 'speed': '0.12345x'})
+        board.start('long-filename.mkv', 100)
+        board.progress('long-filename.mkv', {'speed': 'N/A'})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            board.draw()
+        first, second = output.getvalue().splitlines()
+        self.assertTrue(first.startswith('   1/100  '))
+        self.assertTrue(second.startswith(' 100/100  '))
+        self.assertIn('0.123x', first)
+        self.assertIn('--.---x', second)
+        self.assertEqual(first.index('short.mkv'), second.index('long-filename.mkv'))
+        for value in ('N/A', 'nan', 'inf', '-1x'):
+            self.assertEqual(pshrink.encoding_speed(value), '--.---x')
+        self.assertEqual(pshrink.encoding_speed('0x'), '0.000x')
+
+    def test_narrow_terminal_preserves_filename(self):
+        board = pshrink.StatusBoard(True, 1)
+        board.start('a.mkv', 1)
+        board.duration('a.mkv', 10)
+        board.progress('a.mkv', {'out_time_us': '5000000', 'speed': '0.123x'})
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((40, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        line = output.getvalue().rstrip('\n')
+        self.assertTrue(line.endswith('a.mkv'))
+        self.assertLess(len(line), 40)
+        self.assertIn('50%', line)
+        self.assertIn('0.123x', line)
 
     def test_overflow_and_safe_filename(self):
         board = pshrink.StatusBoard(True, 20)
@@ -134,10 +171,10 @@ with open(sys.argv[-2], 'w') as f:
                     if not data:
                         break
                     output.extend(data)
-                if b'2.0x' in output and resize and not resized:
+                if b'2.000x' in output and resize and not resized:
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 8, 40, 0, 0))
                     resized = True
-                if b'2.0x' in output and interrupt and not signaled:
+                if b'2.000x' in output and interrupt and not signaled:
                     os.killpg(process.pid, signal.SIGINT)
                     signaled = True
             else:
@@ -152,10 +189,9 @@ with open(sys.argv[-2], 'w') as f:
     def test_parallel_terminal_board_and_resize(self):
         code, output = self.run_tty(['--parallel', '2', 'a.mkv', 'b.mkv'], resize=True)
         self.assertEqual(code, 0, output)
-        self.assertIn(b'1/2 a.mkv', output)
-        self.assertIn(b'2/2 b.mkv', output)
-        self.assertRegex(output, rb'1/2 a.mkv[^\n]*\r\n 2/2 b.mkv')
-        self.assertIn(b'50% 2.0x', output)
+        self.assertRegex(output, rb'1/2 [^\n]*a.mkv\r\n 2/2 [^\n]*b.mkv')
+        self.assertRegex(output, rb'25%  encoding +2\.000x +a.mkv')
+        self.assertIn(b'50%', output)
         self.assertIn(b'\033[1A\033[2K', output)
         self.assertIn(b'done: a.mkv', output)
         commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
@@ -175,7 +211,7 @@ with open(sys.argv[-2], 'w') as f:
     def test_single_job_uses_board_automatically(self):
         code, output = self.run_tty(['a.mkv'])
         self.assertEqual(code, 0, output)
-        self.assertIn(b'1/1 a.mkv', output)
+        self.assertRegex(output, rb'1/1 [^\n]*a.mkv')
         self.assertNotIn(b'FFPB_FALLBACK', output)
 
     def test_forced_pipe_status_and_failure(self):

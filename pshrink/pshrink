@@ -61,6 +61,16 @@ def clock(seconds):
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}'
 
 
+def encoding_speed(value):
+    try:
+        speed = float(str(value).removesuffix('x'))
+        if math.isfinite(speed) and speed >= 0:
+            return f'{speed:.3f}x'
+    except ValueError:
+        pass
+    return '--.---x'
+
+
 def get_duration(path):
     """Unknown duration is fine: display time and speed without a percentage."""
     try:
@@ -151,18 +161,31 @@ class StatusBoard:
         rows = sorted(self.rows.items(), key=lambda item: item[1]['number'])
         hidden = len(rows) > capacity
         visible = rows[:max(0, capacity - 1) if hidden else capacity]
+        position_width = len(str(self.total))
+        time_width = max([8] + [len(clock(value)) for _, row in rows
+                               for value in (row['seconds'], row['duration']) if value is not None])
+        speed_width = max([8] + [len(encoding_speed(row['speed'])) for _, row in rows])
+        # Leave at least 12 columns for the filename; shorten metadata on narrow terminals.
+        prefix_width = (1 + position_width * 2 + 1 + 2 + time_width * 2 + 1
+                        + 2 + 4 + 2 + 9 + 1 + speed_width + 2)
+        show_total = columns >= prefix_width + 13
+        if not show_total:
+            prefix_width -= time_width + 1
+        show_state = columns >= prefix_width + 13
         output = []
         for path, row in visible:
             duration = row['duration']
-            elapsed = clock(row['seconds'])
-            percent = ''
+            elapsed = f"{clock(row['seconds']):>{time_width}}"
+            total = f"{clock(duration) if duration is not None else '--:--:--':>{time_width}}"
+            percent = ' --%'
             if duration is not None:
-                elapsed += '/' + clock(duration)
-                percent = f" {min(100, row['seconds'] / duration * 100):3.0f}%"
-            detail = f"{elapsed}{percent} {row['speed']} {row['state']}"
-            prefix = f" {row['number']}/{self.total} "
-            name = terminal_text(os.path.basename(path), max(0, columns - len(prefix) - len(detail) - 3))
-            output.append(terminal_text(f'{prefix}{name}  {detail}', max(0, columns - 1)))
+                percent = f"{min(100, row['seconds'] / duration * 100):3.0f}%"
+            position = elapsed + '/' + total if show_total else elapsed
+            state = f"{row['state']:<9} " if show_state else ''
+            prefix = (f" {row['number']:>{position_width}}/{self.total}  {position}  "
+                      f"{percent}  {state}{encoding_speed(row['speed']):>{speed_width}}  ")
+            name = terminal_text(os.path.basename(path), max(0, columns - len(prefix) - 1))
+            output.append(terminal_text(prefix + name, max(0, columns - 1)))
         if hidden:
             output.append(terminal_text(
                 f'+{len(rows) - len(visible)} more — {self.done} done, {self.failed} failed',
