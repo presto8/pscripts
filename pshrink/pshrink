@@ -8,7 +8,6 @@ An ffmpeg wrapper.
 """
 
 import argparse
-import fcntl
 import json
 import os
 import subprocess
@@ -306,14 +305,6 @@ def run_touch(reference, target):
     subprocess.run(cmd)
 
 
-def run(*args):
-    return subprocess.run(args, capture_output=True, text=True)
-
-
-class Fail(Exception):
-    pass
-
-
 if __name__ == '__main__':
     try:
         # Command-line arguments are considered as immutable constants of the
@@ -323,8 +314,5 @@ if __name__ == '__main__':
         if failures:
             print(f"{failures} file(s) failed", file=sys.stderr)
             sys.exit(1)
-    except Fail as f:
-        print(*f.args, file=sys.stderr)
-        sys.exit(1)
     except KeyboardInterrupt:
         print("Ctrl+C")
