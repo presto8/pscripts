@@ -214,6 +214,8 @@ def shrink(path: str) -> bool:
 
     if cfg['opus']:
         opts += ["-c:a", "libopus"]
+        if ARGS.auto:
+            opts += ["-b:a", "110k"]  # guarantee the advertised maximum, not just a trigger
         # opts += ["-ac", "2"]  # downmix to 2 channels maximum
         slugs.append("opus")
 
