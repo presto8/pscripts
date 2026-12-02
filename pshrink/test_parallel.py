@@ -1,0 +1,401 @@
+"""Tests for --parallel / --parallel auto adaptive scheduling: python3 -m unittest -v test_parallel.py."""
+
+import contextlib
+import errno
+import fcntl
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import unittest
+from concurrent.futures import FIRST_COMPLETED
+from unittest.mock import patch
+
+
+SCRIPT = Path(__file__).with_name('pshrink')
+loader = importlib.machinery.SourceFileLoader('pshrink', str(SCRIPT))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+pshrink = importlib.util.module_from_spec(spec)
+loader.exec_module(pshrink)
+
+
+class CliTests(unittest.TestCase):
+    def test_parallel_variants(self):
+        self.assertEqual(pshrink.parse_args(['a.mkv']).parallel, 1)
+
+        args = pshrink.parse_args(['--parallel', 'a.mkv', 'b.mkv'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['a.mkv', 'b.mkv'])
+
+        args = pshrink.parse_args(['a.mkv', '--parallel'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['a.mkv'])
+
+        args = pshrink.parse_args(['--parallel', 'auto', 'a.mkv'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['a.mkv'])
+
+        args = pshrink.parse_args(['--parallel=auto', 'a.mkv'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['a.mkv'])
+
+        args = pshrink.parse_args(['--parallel', '3', 'a.mkv'])
+        self.assertEqual(args.parallel, 3)
+        self.assertEqual(args.paths, ['a.mkv'])
+
+        args = pshrink.parse_args(['--parallel=4', 'a.mkv'])
+        self.assertEqual(args.parallel, 4)
+        self.assertEqual(args.paths, ['a.mkv'])
+
+    def test_parallel_double_dash_and_numeric_filenames(self):
+        args = pshrink.parse_args(['--parallel', '--', '2'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['2'])
+
+        args = pshrink.parse_args(['--parallel', '2.mkv'])
+        self.assertEqual(args.parallel, 'auto')
+        self.assertEqual(args.paths, ['2.mkv'])
+
+    def test_parallel_invalid_values(self):
+        for bad in (['--parallel', '0', 'a.mkv'],
+                    ['--parallel', '-2', 'a.mkv'],
+                    ['--parallel=foo', 'a.mkv'],
+                    ['--parallel', '2']):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    pshrink.parse_args(bad)
+
+
+class TelemetryTests(unittest.TestCase):
+    def test_usable_cpus_respects_affinity_and_cgroup_quota(self):
+        fake_max = io.StringIO('200000 100000\n')
+        with patch.object(pshrink.os, 'sched_getaffinity', return_value=set(range(16)), create=True):
+            with patch('builtins.open', return_value=fake_max):
+                self.assertEqual(pshrink.get_usable_cpus(), 2)
+
+        fake_fractional = io.StringIO('150000 100000\n')
+        with patch.object(pshrink.os, 'sched_getaffinity', return_value=set(range(16)), create=True):
+            with patch('builtins.open', return_value=fake_fractional):
+                self.assertEqual(pshrink.get_usable_cpus(), 1)
+
+        fake_unlimited = io.StringIO('max 100000\n')
+        with patch.object(pshrink.os, 'sched_getaffinity', return_value=set(range(12)), create=True):
+            with patch('builtins.open', return_value=fake_unlimited):
+                self.assertEqual(pshrink.get_usable_cpus(), 12)
+
+    def test_cpu_times_counts_iowait_as_busy_and_ignores_guest(self):
+        # user=100 nice=0 system=0 idle=500 iowait=400 irq=0 softirq=0 steal=0 guest=999
+        stat = 'cpu  100 0 0 500 400 0 0 0 999 0\ncpu0 100 0 0 500 400 0 0 0 999 0\n'
+        with patch('builtins.open', return_value=io.StringIO(stat)):
+            prev = pshrink.read_cpu_times()
+        self.assertEqual(prev, (1000, 500))
+        curr = (2000, 1000)
+        # 500 idle delta out of 1000 total delta -> 50% busy (iowait counted as busy).
+        self.assertAlmostEqual(pshrink.cpu_busy_ratio(prev, curr), 0.5)
+        self.assertIsNone(pshrink.cpu_busy_ratio(prev, prev))
+        self.assertIsNone(pshrink.cpu_busy_ratio(None, curr))
+
+    def test_psi_and_meminfo_parsing(self):
+        psi = 'some avg10=12.50 avg60=5.00 avg300=1.00 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+        with patch('builtins.open', return_value=io.StringIO(psi)):
+            self.assertAlmostEqual(pshrink.read_cpu_psi_avg10(), 12.5)
+        with patch('builtins.open', side_effect=FileNotFoundError):
+            self.assertIsNone(pshrink.read_cpu_psi_avg10())
+
+        meminfo = 'MemTotal:       16384000 kB\nMemAvailable:    4194304 kB\n'
+        with patch('builtins.open', return_value=io.StringIO(meminfo)):
+            self.assertEqual(pshrink.read_mem_available_bytes(), 4194304 * 1024)
+
+    def test_can_scale_up_thresholds(self):
+        gib = 1024 ** 3
+        self.assertTrue(pshrink.can_scale_up(0.79, 14.9, 4 * gib, 2 * gib))
+        self.assertTrue(pshrink.can_scale_up(0.50, None, None, 2 * gib))
+        self.assertFalse(pshrink.can_scale_up(None, 0.0, 10 * gib, 2 * gib))
+        self.assertFalse(pshrink.can_scale_up(0.80, 0.0, 10 * gib, 2 * gib))
+        self.assertFalse(pshrink.can_scale_up(0.40, 15.0, 10 * gib, 2 * gib))
+        self.assertFalse(pshrink.can_scale_up(0.40, 0.0, 4 * gib - 1, 2 * gib))
+        self.assertFalse(pshrink.can_scale_up(0.40, 0.0, 5 * gib - 1, 3 * gib))
+        self.assertTrue(pshrink.can_scale_up(0.40, 0.0, 5 * gib, 3 * gib))
+
+
+class AdaptiveSchedulerTests(unittest.TestCase):
+    def _run_sim(self, paths, max_workers, mem_per_job, telemetry_fn, job_duration=100.0):
+        """Deterministic virtual-clock harness driving run_adaptive with real futures."""
+        clock = [0.0]
+        lock = threading.Lock()
+        active = {}
+        events = []
+        max_concurrent = [0]
+
+        def clock_fn():
+            return clock[0]
+
+        def worker_fn(path, number):
+            with lock:
+                active[path] = clock[0] + job_duration
+                max_concurrent[0] = max(max_concurrent[0], len(active))
+                events.append(('start', clock[0], path, len(active)))
+            while True:
+                with lock:
+                    if path not in active:
+                        break
+                time.sleep(0.001)
+            return path != 'fail.mkv'
+
+        def wait_fn(futures, timeout=None, return_when=FIRST_COMPLETED):
+            # Let newly submitted worker threads register themselves in `active`.
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with lock:
+                    if all(p in active for p in futures.values()):
+                        break
+                time.sleep(0.001)
+
+            with lock:
+                next_finish = min(active.values()) if active else clock[0]
+            if timeout is None or clock[0] + timeout >= next_finish:
+                clock[0] = max(clock[0], next_finish)
+                with lock:
+                    finished_paths = {p for p, end in active.items() if end <= clock[0]}
+                    for p in finished_paths:
+                        active.pop(p)
+                        events.append(('end', clock[0], p))
+                done = {f for f, p in futures.items() if p in finished_paths}
+                for f in done:
+                    f.result()
+                return done, set(futures) - done
+
+            clock[0] += timeout
+            return set(), set(futures)
+
+        cpu_counter = [0]
+
+        def cpu_fn():
+            busy = telemetry_fn(clock[0], len(active))[0]
+            total = cpu_counter[0] * 1000
+            idle = int(round(cpu_counter[0] * 1000 * (1.0 - busy)))
+            cpu_counter[0] += 1
+            return total, idle
+
+        def psi_fn():
+            return telemetry_fn(clock[0], len(active))[1]
+
+        def mem_fn():
+            return telemetry_fn(clock[0], len(active))[2]
+
+        failures = pshrink.run_adaptive(
+            paths,
+            worker_fn,
+            max_workers=max_workers,
+            mem_per_job=mem_per_job,
+            ramp_interval=15.0,
+            sample_window=5.0,
+            poll_interval=2.0,
+            clock_fn=clock_fn,
+            cpu_fn=cpu_fn,
+            psi_fn=psi_fn,
+            mem_fn=mem_fn,
+            wait_fn=wait_fn,
+        )
+        return failures, max_concurrent[0], events
+
+    def test_ramps_up_with_headroom_and_respects_max_workers(self):
+        gib = 1024 ** 3
+        failures, peak, events = self._run_sim(
+            ['1.mkv', '2.mkv', '3.mkv', '4.mkv', '5.mkv'],
+            max_workers=3,
+            mem_per_job=2 * gib,
+            telemetry_fn=lambda t, active: (0.25 * active, 1.0, 32 * gib),
+            job_duration=100.0,
+        )
+        self.assertEqual(failures, 0)
+        self.assertEqual(peak, 3)
+        starts = [(t, p) for kind, t, p, *_ in events if kind == 'start']
+        self.assertEqual(starts[:3], [(0.0, '1.mkv'), (15.0, '2.mkv'), (30.0, '3.mkv')])
+
+    def test_100_percent_cpu_runs_sequentially_without_deadlock(self):
+        gib = 1024 ** 3
+        failures, peak, _ = self._run_sim(
+            ['a.mkv', 'fail.mkv', 'c.mkv'],
+            max_workers=4,
+            mem_per_job=2 * gib,
+            telemetry_fn=lambda t, active: (1.0, 20.0, 32 * gib),
+            job_duration=20.0,
+        )
+        self.assertEqual(failures, 1)
+        self.assertEqual(peak, 1)
+
+    def test_psi_and_memory_guards_hold_back_extra_jobs(self):
+        gib = 1024 ** 3
+        # PSI spike blocks scale-up despite low CPU.
+        failures, peak, _ = self._run_sim(
+            ['a.mkv', 'b.mkv'],
+            max_workers=2,
+            mem_per_job=2 * gib,
+            telemetry_fn=lambda t, active: (0.2, 20.0, 32 * gib),
+            job_duration=30.0,
+        )
+        self.assertEqual(failures, 0)
+        self.assertEqual(peak, 1)
+
+        # Low MemAvailable blocks scale-up for slow/4K jobs needing 3 GiB + 2 GiB reserve.
+        failures, peak, _ = self._run_sim(
+            ['a.mkv', 'b.mkv'],
+            max_workers=2,
+            mem_per_job=3 * gib,
+            telemetry_fn=lambda t, active: (0.2, 0.0, 4 * gib),
+            job_duration=30.0,
+        )
+        self.assertEqual(failures, 0)
+        self.assertEqual(peak, 1)
+
+
+class PoolsAndNiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='parallel-test-', dir='/tmp/opencode')
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.bin = self.directory / 'bin'
+        self.bin.mkdir()
+        self.make_exe('ffprobe', """
+import json, os, sys
+path = sys.argv[-1]
+height = 2160 if '4k' in os.path.basename(path) else 1080
+print(json.dumps({
+    'format': {'duration': '10'},
+    'streams': [{'codec_type': 'video', 'width': height * 16 // 9, 'height': height}],
+}))
+""")
+        self.make_exe('nice', """
+import json, os, sys
+with open('nice_calls.jsonl', 'a') as f:
+    f.write(json.dumps(sys.argv[1:]) + '\\n')
+os.execvp(sys.argv[3], sys.argv[3:])
+""")
+        self.make_exe('ffmpeg', """
+import json, os, sys, time
+with open('commands.jsonl', 'a') as f:
+    f.write(json.dumps(sys.argv[1:]) + '\\n')
+if '-progress' in sys.argv:
+    for i in range(1, 3):
+        print('out_time_us=' + str(i * 4000000))
+        print('speed=2.0x')
+        print('progress=continue', flush=True)
+        time.sleep(float(os.environ.get('TEST_DELAY', '0.05')))
+    print('progress=end', flush=True)
+with open(sys.argv[-2], 'w') as f:
+    f.write('x')
+""")
+        self.make_exe('ffpb', "import json, sys; open('commands.jsonl', 'a').write(json.dumps(sys.argv[1:]) + '\\n'); open(sys.argv[-2], 'w').write('x')")
+        for name in ('a.mkv', 'b.mkv', 'c_4k.mkv'):
+            (self.directory / name).write_text('input' * 100)
+        self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'], TERM='xterm')
+
+    def make_exe(self, name, body):
+        path = self.bin / name
+        path.write_text(f'#!{sys.executable}\n' + body.lstrip())
+        path.chmod(0o755)
+
+    def test_choose_x265_pools(self):
+        with patch.object(pshrink, 'ARGS', pshrink.parse_args(['--parallel', 'a.mkv', 'b.mkv']), create=True):
+            cfg_1080 = {'vertical': 0, 'streams': [{'codec_type': 'video', 'width': 1920, 'height': 1080}]}
+            cfg_4k = {'vertical': 0, 'streams': [{'codec_type': 'video', 'width': 3840, 'height': 2160}]}
+            self.assertIsNone(pshrink.choose_x265_pools(cfg_1080, 'a.mkv', 1, 16))
+            self.assertEqual(pshrink.choose_x265_pools(cfg_1080, 'a.mkv', 2, 16), 4)
+            self.assertEqual(pshrink.choose_x265_pools(cfg_4k, 'c_4k.mkv', 2, 16), 6)
+            self.assertEqual(pshrink.choose_x265_pools(cfg_4k, 'c_4k.mkv', 2, 3), 3)
+
+        with patch.object(pshrink, 'ARGS', pshrink.parse_args(['--parallel', '3', 'a.mkv', 'b.mkv']), create=True):
+            cfg = {'vertical': 0, 'streams': []}
+            self.assertEqual(pshrink.choose_x265_pools(cfg, 'a.mkv', 2, 22), 7)
+            self.assertEqual(pshrink.choose_x265_pools(cfg, 'a.mkv', 2, 4), 2)
+
+        with patch.object(pshrink, 'ARGS', pshrink.parse_args(['--parallel', '--script', 'a.mkv', 'b.mkv']), create=True):
+            cfg = {'vertical': 0, 'streams': []}
+            self.assertIsNone(pshrink.choose_x265_pools(cfg, 'a.mkv', 2, 16))
+
+    def test_auto_parallel_uses_nice_and_pools_in_pipe_mode(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--parallel', 'a.mkv', 'c_4k.mkv'],
+            cwd=self.directory, env=self.env, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        nice_calls = [json.loads(line) for line in (self.directory / 'nice_calls.jsonl').read_text().splitlines()]
+        self.assertEqual(len(nice_calls), 2)
+        self.assertTrue(all(call[:2] == ['-n', '10'] for call in nice_calls))
+
+        commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
+        self.assertEqual(len(commands), 2)
+        by_input = {cmd[cmd.index('-i') + 1]: cmd for cmd in commands}
+        self.assertEqual(by_input['a.mkv'][by_input['a.mkv'].index('-x265-params') + 1], 'pools=4')
+        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=6')
+
+    def test_fixed_parallel_does_not_use_nice(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--parallel', '2', 'a.mkv', 'b.mkv'],
+            cwd=self.directory, env=self.env, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.directory / 'nice_calls.jsonl').exists())
+        commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all('-x265-params' in cmd for cmd in commands))
+
+    def test_auto_parallel_tty_board_and_interrupt(self):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 100, 0, 0))
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), '--parallel', 'a.mkv', 'b.mkv'],
+            cwd=self.directory, env=dict(self.env, TEST_DELAY='10'),
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+        output = bytearray()
+        deadline = time.monotonic() + 10
+        signaled = False
+        try:
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:
+                            break
+                        raise
+                    if not data:
+                        break
+                    output.extend(data)
+                if b'2.000x' in output and not signaled:
+                    os.killpg(process.pid, signal.SIGINT)
+                    signaled = True
+            else:
+                self.fail('auto-parallel subprocess hung')
+            process.wait(timeout=2)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            os.close(master)
+
+        self.assertIn(b'Ctrl+C', bytes(output))
+        self.assertIn(b'\033[1A\033[2K', bytes(output))
+        # Job #1 launched immediately while job #2 was still held back during the 15s settling window.
+        commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
+        self.assertEqual(len(commands), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
