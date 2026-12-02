@@ -10,6 +10,7 @@ An ffmpeg wrapper.
 import argparse
 import fcntl
 import json
+import math
 import os
 import subprocess
 import sys
@@ -17,18 +18,212 @@ import shutil
 import shlex
 import threading
 import time
+import unicodedata
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 PRINT_LOCK = threading.Lock()
+BOARD = None
 
 
 def say(*args, **kwargs):
     """print() that keeps parallel workers from interleaving a line."""
     kwargs.setdefault('flush', True)
     with PRINT_LOCK:
+        if BOARD is not None:
+            BOARD.clear()
         print(*args, **kwargs)
+        if BOARD is not None:
+            BOARD.draw()
+
+
+def terminal_text(text, width):
+    """Prevent control characters or wide filenames from corrupting the board."""
+    result = []
+    used = 0
+    for char in str(text):
+        if unicodedata.category(char).startswith('C'):
+            char = '?'
+        size = 0 if unicodedata.combining(char) else (
+            2 if unicodedata.east_asian_width(char) in {'W', 'F'} else 1
+        )
+        if used + size > width:
+            break
+        result.append(char)
+        used += size
+    return ''.join(result)
+
+
+def clock(seconds):
+    seconds = max(0, int(seconds))
+    return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}'
+
+
+def encoding_speed(value):
+    try:
+        speed = float(str(value).removesuffix('x'))
+        if math.isfinite(speed) and speed >= 0:
+            return f'{speed:.3f}x'
+    except ValueError:
+        pass
+    return '--.---x'
+
+
+def remaining_time(row):
+    """Estimate wall time from remaining media duration and ffmpeg's speed."""
+    if row['duration'] is None:
+        return None
+    remaining = max(0, row['duration'] - row['seconds'])
+    if not remaining or row['state'] == 'finishing':
+        return 0
+    try:
+        speed = float(str(row['speed']).removesuffix('x'))
+        if math.isfinite(speed) and speed > 0:
+            estimate = remaining / speed
+            if math.isfinite(estimate):
+                return math.ceil(estimate)
+    except ValueError:
+        pass
+    return None
+
+
+def get_duration(path):
+    """Unknown duration is fine: display placeholders for percentage and ETA."""
+    try:
+        duration = float(get_stream_info(path).get('format', {}).get('duration'))
+        return duration if math.isfinite(duration) and duration > 0 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+class StatusBoard:
+    """One terminal writer for all jobs; callers hold PRINT_LOCK when drawing."""
+
+    def __init__(self, enabled, total):
+        self.enabled = enabled
+        self.interactive = sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
+        self.total = total
+        self.rows = {}
+        self.done = self.failed = self.height = 0
+        self.stop = threading.Event()
+        self.thread = None
+
+    def __enter__(self):
+        if self.enabled:
+            self.thread = threading.Thread(target=self.refresh, daemon=True)
+            self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+        with PRINT_LOCK:
+            self.clear()
+
+    def refresh(self):
+        # Reading the terminal size each tick also handles resize, without signals.
+        while not self.stop.wait(0.2 if self.interactive else 1):
+            with PRINT_LOCK:
+                self.clear()
+                self.draw()
+
+    def start(self, path, number):
+        with PRINT_LOCK:
+            self.rows[path] = {'number': number, 'duration': None,
+                               'seconds': 0, 'speed': '?', 'state': 'probing'}
+
+    def duration(self, path, value):
+        with PRINT_LOCK:
+            self.rows[path]['duration'] = value
+            self.rows[path]['state'] = 'encoding'
+
+    def progress(self, path, values):
+        with PRINT_LOCK:
+            row = self.rows[path]
+            try:
+                # ffmpeg's out_time_us AND legacy out_time_ms are microseconds.
+                seconds = float(values.get('out_time_us', values.get('out_time_ms'))) / 1e6
+                if math.isfinite(seconds):
+                    row['seconds'] = max(0, seconds)
+            except (TypeError, ValueError):
+                pass
+            row['speed'] = values.get('speed', row['speed'])
+            if values.get('progress') == 'end':
+                row['state'] = 'finishing'
+
+    def finish(self, path, ok):
+        with PRINT_LOCK:
+            self.clear()
+            self.rows.pop(path, None)
+            self.done += bool(ok)
+            self.failed += not ok
+            print(f"{'done' if ok else 'failed'}: {terminal_text(path, 1000)}", flush=True)
+            self.draw()
+
+    def clear(self):
+        if self.height:
+            # Cursor stays below our allocated rows; don't overwrite other output.
+            height = min(self.height, max(0, shutil.get_terminal_size().lines - 1))
+            sys.stdout.write('\r' + '\033[1A\033[2K' * height)
+            self.height = 0
+            sys.stdout.flush()
+
+    def draw(self):
+        if not self.enabled or not self.rows:
+            return
+        columns, lines = shutil.get_terminal_size()
+        capacity = max(1, lines - 3)
+        rows = sorted(self.rows.items(), key=lambda item: item[1]['number'])
+        hidden = len(rows) > capacity
+        visible = rows[:max(0, capacity - 1) if hidden else capacity]
+        position_width = len(str(self.total))
+        estimates = {path: remaining_time(row) for path, row in rows}
+        time_width = max([8] + [len(clock(value)) for value in estimates.values() if value is not None])
+        speed_width = max([8] + [len(encoding_speed(row['speed'])) for _, row in rows])
+        # Drop ETA first on narrow terminals, leaving room for the filename.
+        prefix_width = (1 + position_width * 2 + 1 + 2 + 4 + 2
+                        + speed_width + 2 + 4 + time_width + 2)
+        show_eta = columns >= prefix_width + 13
+        output = []
+        for path, row in visible:
+            duration = row['duration']
+            percent = ' --%'
+            if duration is not None:
+                percent = f"{min(100, row['seconds'] / duration * 100):3.0f}%"
+            estimate = estimates[path]
+            eta = ''
+            if show_eta:
+                eta_time = clock(estimate) if estimate is not None else '--:--:--'
+                eta = f"ETA {eta_time:>{time_width}}  "
+            prefix = (f" {row['number']:>{position_width}}/{self.total}  {percent}  "
+                      f"{encoding_speed(row['speed']):>{speed_width}}  {eta}")
+            name = terminal_text(os.path.basename(path), max(0, columns - len(prefix) - 1))
+            output.append(terminal_text(prefix + name, max(0, columns - 1)))
+        if hidden:
+            output.append(terminal_text(
+                f'+{len(rows) - len(visible)} more — {self.done} done, {self.failed} failed',
+                max(0, columns - 1),
+            ))
+        sys.stdout.write('\n'.join(output) + '\n')
+        sys.stdout.flush()
+        if self.interactive:
+            self.height = len(output)
+
+
+def process_path(path, number):
+    if BOARD is None:
+        return shrink(path)
+    BOARD.start(path, number)
+    ok = False
+    try:
+        BOARD.duration(path, get_duration(path))
+        ok = shrink(path)
+        return ok
+    finally:
+        BOARD.finish(path, ok)
 
 
 def parse_args():
@@ -49,6 +244,8 @@ def parse_args():
     parser.add_argument('--stereo', default=False, action='store_true', help="force stereo audio (downmix if more channels)")
     parser.add_argument('--idle', default=False, action='store_true', help='wait for 15 continuous minutes without other pshrink or ffmpeg processes before starting')
     parser.add_argument('--parallel', default=1, type=int, help='number of videos to encode in parallel (default 1)')
+    parser.add_argument('--status', action=argparse.BooleanOptionalAction, default=None,
+                        help='show per-job progress (default: on a terminal; forced non-terminal output uses plain snapshots; --no-status keeps ffmpeg/ffpb output)')
 
     args = parser.parse_args()
     if args.parallel < 1:
@@ -57,6 +254,7 @@ def parse_args():
 
 
 def main():
+    global BOARD
     if ARGS.idle:
         wait_until_idle()
 
@@ -71,21 +269,29 @@ def main():
         ARGS.crf = 27 + ARGS.crf
 
     failures = 0
-    with ThreadPoolExecutor(max_workers=ARGS.parallel) as pool:
-        futures = {
-            pool.submit(shrink, path): path
-            for path in ARGS.paths
-            if not already_done(path)
-        }
-        for future in as_completed(futures):
-            path = futures[future]
+    paths = [path for path in ARGS.paths if not already_done(path)]
+    enabled = not ARGS.script and (ARGS.status if ARGS.status is not None else
+                                  sys.stdout.isatty() and os.environ.get('TERM') != 'dumb')
+    try:
+        with StatusBoard(enabled, len(paths)) as board:
+            BOARD = board if enabled else None
+            pool = ThreadPoolExecutor(max_workers=ARGS.parallel)
             try:
-                ok = future.result()
-            except Exception as e:
-                say(f"error for {path}: {e}")
-                ok = False
-            if not ok:
-                failures += 1
+                futures = {pool.submit(process_path, path, number): path
+                           for number, path in enumerate(paths, 1)}
+                for future in as_completed(futures):
+                    path = futures[future]
+                    try:
+                        ok = future.result()
+                    except Exception as e:
+                        say(f"error for {path}: {e}")
+                        ok = False
+                    if not ok:
+                        failures += 1
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+    finally:
+        BOARD = None
 
     return failures
 
@@ -265,6 +471,8 @@ def shrink(path: str) -> bool:
 
 def run_ffmpeg(opts, env) -> bool:
     "Returns True if ffmpeg completed successfully."
+    if BOARD is not None:
+        return run_ffmpeg_progress(opts, env)
     if shutil.which("ffpb"):
         exe = ["ffpb"]
     else:
@@ -276,6 +484,45 @@ def run_ffmpeg(opts, env) -> bool:
     if result.returncode != 0:
         say(result)
     return result.returncode == 0
+
+
+def run_ffmpeg_progress(opts, env) -> bool:
+    path = opts[opts.index('-i') + 1]
+    cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-nostats', '-progress', 'pipe:1'] + opts
+    errors = deque(maxlen=20)
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding='utf-8', errors='replace') as process:
+        def drain_errors():
+            for line in process.stderr:
+                # A malformed line shouldn't grow the retained error tail unbounded.
+                errors.append(line.rstrip()[-2000:])
+
+        reader = threading.Thread(target=drain_errors)
+        reader.start()
+        try:
+            values = {}
+            for line in process.stdout:
+                key, separator, value = line.strip().partition('=')
+                if separator and key in {'out_time_us', 'out_time_ms', 'speed', 'progress'}:
+                    values[key] = value
+                if key == 'progress':
+                    BOARD.progress(path, values)
+                    values = {}
+            result = process.wait()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            reader.join()
+    if result:
+        say(f'ffmpeg diagnostics for {terminal_text(path, 1000)}:', file=sys.stderr)
+        for line in errors:
+            say(terminal_text(line, 2000), file=sys.stderr)
+    return result == 0
 
 
 class StreamInfo(dict):
