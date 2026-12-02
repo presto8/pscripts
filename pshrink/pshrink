@@ -110,14 +110,127 @@ def read_mem_available_bytes() -> int | None:
     return None
 
 
-def can_scale_up(busy: float | None, psi: float | None, mem_avail: int | None, mem_per_job: int) -> bool:
-    if busy is None or busy >= AUTO_CPU_TARGET:
-        return False
+def scale_up_block_reason(busy: float | None, psi: float | None, mem_avail: int | None, mem_per_job: int) -> str | None:
+    if busy is None:
+        return 'wait: cpu n/a'
+    if busy >= AUTO_CPU_TARGET:
+        return 'hold: cpu'
     if psi is not None and psi >= AUTO_PSI_LIMIT:
-        return False
+        return 'hold: psi'
     if mem_avail is not None and mem_avail < MEM_RESERVE_BYTES + mem_per_job:
-        return False
-    return True
+        return 'hold: mem'
+    return None
+
+
+def can_scale_up(busy: float | None, psi: float | None, mem_avail: int | None, mem_per_job: int) -> bool:
+    return scale_up_block_reason(busy, psi, mem_avail, mem_per_job) is None
+
+
+class AutoTelemetry:
+    """Thread-safe snapshot of adaptive parallelism signals for StatusBoard."""
+
+    def __init__(
+        self,
+        max_workers: int,
+        total_jobs: int,
+        mem_per_job: int,
+        ramp_interval: float = 15.0,
+        sample_interval: float = 1.0,
+        clock_fn=time.monotonic,
+        cpu_fn=read_cpu_times,
+        psi_fn=read_cpu_psi_avg10,
+        mem_fn=read_mem_available_bytes,
+    ):
+        self.lock = threading.Lock()
+        self.max_workers = max_workers
+        self.total_jobs = total_jobs
+        self.mem_required = MEM_RESERVE_BYTES + mem_per_job
+        self.ramp_interval = ramp_interval
+        self.sample_interval = sample_interval
+        self.clock_fn = clock_fn
+        self.cpu_fn = cpu_fn
+        self.psi_fn = psi_fn
+        self.mem_fn = mem_fn
+
+        self.active = 0
+        self.pending = total_jobs
+        self.last_launch = None
+        self.hold_reason = None
+        self.busy = None
+        self.psi = None
+        self.mem_avail = None
+        self._prev_cpu = None
+        self._prev_time = None
+        self._last_sample = None
+
+    def update_scheduler(self, active: int, pending: int, last_launch: float | None, hold_reason: str | None = None):
+        with self.lock:
+            self.active = active
+            self.pending = pending
+            self.last_launch = last_launch
+            self.hold_reason = hold_reason
+
+    def record_gate(self, busy: float | None, psi: float | None, mem_avail: int | None, hold_reason: str | None):
+        with self.lock:
+            if busy is not None:
+                self.busy = busy
+            self.psi = psi
+            self.mem_avail = mem_avail
+            self.hold_reason = hold_reason
+
+    def sample(self):
+        now = self.clock_fn()
+        with self.lock:
+            if self._last_sample is not None and now - self._last_sample < self.sample_interval:
+                return
+        curr_cpu = self.cpu_fn()
+        psi = self.psi_fn()
+        mem_avail = self.mem_fn()
+        with self.lock:
+            if self._prev_cpu is None:
+                self._prev_cpu = curr_cpu
+                self._prev_time = now
+            elif now - self._prev_time >= self.sample_interval:
+                busy = cpu_busy_ratio(self._prev_cpu, curr_cpu)
+                if busy is not None:
+                    self.busy = busy
+                self._prev_cpu = curr_cpu
+                self._prev_time = now
+            self.psi = psi
+            self.mem_avail = mem_avail
+            self._last_sample = now
+
+    def format_line(self) -> str:
+        self.sample()
+        now = self.clock_fn()
+        with self.lock:
+            queued = f' ({self.pending}q)' if self.pending else ''
+            cpu_str = f'{self.busy * 100:.0f}%' if self.busy is not None else '--%'
+            cpu_lim = f'{AUTO_CPU_TARGET * 100:.0f}%'
+            psi_str = f'{self.psi:.1f}' if self.psi is not None else '--'
+            psi_lim = f'{AUTO_PSI_LIMIT:.0f}'
+            mem_str = f'{self.mem_avail / 1024**3:.1f}G' if self.mem_avail is not None else '--G'
+            mem_lim = f'{self.mem_required / 1024**3:.1f}G'
+
+            if self.pending == 0:
+                status = 'draining'
+            elif self.active >= self.max_workers:
+                status = 'at max'
+            elif self.last_launch is not None and now - self.last_launch < self.ramp_interval:
+                wait_s = max(1, math.ceil(self.ramp_interval - (now - self.last_launch)))
+                status = f'next {wait_s}s'
+            elif self.hold_reason:
+                status = self.hold_reason
+            else:
+                status = 'checking'
+
+            return (
+                f' auto {self.active}/{self.max_workers}{queued}'
+                f'  cpu {cpu_str}/{cpu_lim}'
+                f'  psi {psi_str}/{psi_lim}'
+                f'  mem {mem_str}/{mem_lim}'
+                f'  {status}'
+            )
 
 
 def run_adaptive(
@@ -134,6 +247,7 @@ def run_adaptive(
     psi_fn=read_cpu_psi_avg10,
     mem_fn=read_mem_available_bytes,
     wait_fn=wait_futures,
+    telemetry: AutoTelemetry | None = None,
 ) -> int:
     """Launch jobs one at a time while CPU, PSI, and MemAvailable have headroom."""
     pending = deque(enumerate(paths, 1))
@@ -153,6 +267,8 @@ def run_adaptive(
                     last_launch = now
                     sample_time = None
                     sample_cpu = None
+                    if telemetry is not None:
+                        telemetry.update_scheduler(len(futures), len(pending), last_launch, None)
                     continue
 
                 timeout = None
@@ -174,13 +290,20 @@ def run_adaptive(
                         busy = cpu_busy_ratio(sample_cpu, curr_cpu)
                         sample_cpu = curr_cpu
                         sample_time = now
-                        if can_scale_up(busy, psi_fn(), mem_fn(), mem_per_job):
+                        psi = psi_fn()
+                        mem_avail = mem_fn()
+                        reason = scale_up_block_reason(busy, psi, mem_avail, mem_per_job)
+                        if reason is None:
                             number, path = pending.popleft()
                             futures[pool.submit(worker_fn, path, number)] = path
                             last_launch = now
                             sample_time = None
                             sample_cpu = None
+                            if telemetry is not None:
+                                telemetry.update_scheduler(len(futures), len(pending), last_launch, None)
                             continue
+                        if telemetry is not None:
+                            telemetry.record_gate(busy, psi, mem_avail, reason)
                         timeout = poll_interval
 
                 done, _ = wait_fn(futures, timeout=timeout, return_when=FIRST_COMPLETED)
@@ -193,6 +316,9 @@ def run_adaptive(
                         ok = False
                     if not ok:
                         failures += 1
+                if done and telemetry is not None:
+                    telemetry.update_scheduler(len(futures), len(pending), last_launch,
+                                               None if (not pending or not futures) else telemetry.hold_reason)
         finally:
             for future in futures:
                 future.cancel()
@@ -272,10 +398,11 @@ def get_duration(path):
 class StatusBoard:
     """One terminal writer for all jobs; callers hold PRINT_LOCK when drawing."""
 
-    def __init__(self, enabled, total):
+    def __init__(self, enabled, total, telemetry=None):
         self.enabled = enabled
         self.interactive = sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
         self.total = total
+        self.telemetry = telemetry
         self.rows = {}
         self.done = self.failed = self.height = 0
         self.stop = threading.Event()
@@ -346,7 +473,8 @@ class StatusBoard:
         if not self.enabled or not self.rows:
             return
         columns, lines = shutil.get_terminal_size()
-        capacity = max(1, lines - 3)
+        reserve = 1 if self.telemetry is not None else 0
+        capacity = max(1, lines - 3 - reserve)
         rows = sorted(self.rows.items(), key=lambda item: item[1]['number'])
         hidden = len(rows) > capacity
         visible = rows[:max(0, capacity - 1) if hidden else capacity]
@@ -378,6 +506,8 @@ class StatusBoard:
                 f'+{len(rows) - len(visible)} more — {self.done} done, {self.failed} failed',
                 max(0, columns - 1),
             ))
+        if self.telemetry is not None:
+            output.append(terminal_text(self.telemetry.format_line(), max(0, columns - 1)))
         sys.stdout.write('\n'.join(output) + '\n')
         sys.stdout.flush()
         if self.interactive:
@@ -481,17 +611,23 @@ def main():
     usable_cpus = get_usable_cpus()
     enabled = not ARGS.script and (ARGS.status if ARGS.status is not None else
                                   sys.stdout.isatty() and os.environ.get('TERM') != 'dumb')
+    telemetry = None
+    max_workers = 1
+    mem_per_job = MEM_PER_JOB_BYTES
+    if ARGS.parallel == 'auto' and not ARGS.script:
+        max_workers = max(1, min(len(paths), usable_cpus // 3))
+        mem_per_job = MEM_PER_SLOW_JOB_BYTES if (ARGS.slow or ARGS.vertical > 1080) else MEM_PER_JOB_BYTES
+        telemetry = AutoTelemetry(max_workers=max_workers, total_jobs=len(paths), mem_per_job=mem_per_job)
     try:
-        with StatusBoard(enabled, len(paths)) as board:
+        with StatusBoard(enabled, len(paths), telemetry=telemetry) as board:
             BOARD = board if enabled else None
             if ARGS.parallel == 'auto' and not ARGS.script:
-                max_workers = max(1, min(len(paths), usable_cpus // 3))
-                mem_per_job = MEM_PER_SLOW_JOB_BYTES if (ARGS.slow or ARGS.vertical > 1080) else MEM_PER_JOB_BYTES
                 failures = run_adaptive(
                     paths,
                     lambda path, number: process_path(path, number, total_paths=len(paths), usable_cpus=usable_cpus),
                     max_workers=max_workers,
                     mem_per_job=mem_per_job,
+                    telemetry=telemetry,
                 )
             else:
                 workers = 1 if ARGS.script else (1 if ARGS.parallel == 'auto' else ARGS.parallel)

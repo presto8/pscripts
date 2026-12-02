@@ -130,6 +130,73 @@ class TelemetryTests(unittest.TestCase):
         self.assertTrue(pshrink.can_scale_up(0.40, 0.0, 5 * gib, 3 * gib))
 
 
+class TelemetryRowTests(unittest.TestCase):
+    def test_auto_telemetry_formats_states_and_samples_realtime_cpu(self):
+        gib = 1024 ** 3
+        now = [0.0]
+        cpu_samples = iter([(1000, 500), (2000, 1200), (3000, 1350)])
+        psi_val = [1.5]
+        mem_val = [16 * gib]
+        telemetry = pshrink.AutoTelemetry(
+            max_workers=3,
+            total_jobs=4,
+            mem_per_job=2 * gib,
+            ramp_interval=15.0,
+            sample_interval=1.0,
+            clock_fn=lambda: now[0],
+            cpu_fn=lambda: next(cpu_samples),
+            psi_fn=lambda: psi_val[0],
+            mem_fn=lambda: mem_val[0],
+        )
+        telemetry.update_scheduler(active=1, pending=3, last_launch=0.0)
+        first = telemetry.format_line()
+        self.assertEqual(first, ' auto 1/3 (3q)  cpu --%/80%  psi 1.5/15  mem 16.0G/4.0G  next 15s')
+
+        # Within sample_interval (<1s), CPU baseline does not re-sample, countdown updates.
+        now[0] = 0.4
+        self.assertIn('next 15s', telemetry.format_line())
+
+        # After >=1s, real-time CPU delta (300 busy out of 1000 -> 30%) and countdown update.
+        now[0] = 2.0
+        second = telemetry.format_line()
+        self.assertEqual(second, ' auto 1/3 (3q)  cpu 30%/80%  psi 1.5/15  mem 16.0G/4.0G  next 13s')
+
+        # Gate hold reason shows once settling window elapses.
+        now[0] = 16.0
+        telemetry.record_gate(0.85, 1.5, 16 * gib, 'hold: cpu')
+        self.assertTrue(telemetry.format_line().endswith('hold: cpu'))
+
+        telemetry.update_scheduler(active=3, pending=1, last_launch=16.0)
+        self.assertTrue(telemetry.format_line().endswith('at max'))
+
+        telemetry.update_scheduler(active=3, pending=0, last_launch=16.0)
+        self.assertTrue(telemetry.format_line().endswith('draining'))
+
+    def test_status_board_renders_telemetry_on_last_row_even_with_overflow(self):
+        gib = 1024 ** 3
+        telemetry = pshrink.AutoTelemetry(
+            max_workers=4,
+            total_jobs=10,
+            mem_per_job=3 * gib,
+            clock_fn=lambda: 5.0,
+            cpu_fn=lambda: (1000, 500),
+            psi_fn=lambda: None,
+            mem_fn=lambda: 12 * gib,
+        )
+        telemetry.update_scheduler(active=2, pending=8, last_launch=0.0)
+        board = pshrink.StatusBoard(True, 10, telemetry=telemetry)
+        for i in range(5):
+            board.start(f'{i}.mkv', i + 1)
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((100, 6))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn('+4 more', lines[1])
+        self.assertEqual(lines[-1], ' auto 2/4 (8q)  cpu --%/80%  psi --/15  mem 12.0G/5.0G  next 10s')
+
+
 class AdaptiveSchedulerTests(unittest.TestCase):
     def _run_sim(self, paths, max_workers, mem_per_job, telemetry_fn, job_duration=100.0):
         """Deterministic virtual-clock harness driving run_adaptive with real futures."""
@@ -392,6 +459,7 @@ with open(sys.argv[-2], 'w') as f:
 
         self.assertIn(b'Ctrl+C', bytes(output))
         self.assertIn(b'\033[1A\033[2K', bytes(output))
+        self.assertRegex(bytes(output), rb'auto 1/[12] .*cpu .*mem ')
         # Job #1 launched immediately while job #2 was still held back during the 15s settling window.
         commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
         self.assertEqual(len(commands), 1)
