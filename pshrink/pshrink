@@ -573,13 +573,124 @@ def remaining_time(row):
     return None
 
 
+def probe_media(path: str) -> dict:
+    """Return ffprobe JSON dict, or {} if ffprobe fails."""
+    try:
+        info = get_stream_info(path)
+        return info if isinstance(info, dict) else {}
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return {}
+
+
+def extract_duration(info: dict) -> float | None:
+    try:
+        duration = float(info.get('format', {}).get('duration'))
+        return duration if math.isfinite(duration) and duration > 0 else None
+    except (AttributeError, ValueError, TypeError):
+        return None
+
+
 def get_duration(path):
     """Unknown duration is fine: display placeholders for percentage and ETA."""
-    try:
-        duration = float(get_stream_info(path).get('format', {}).get('duration'))
-        return duration if math.isfinite(duration) and duration > 0 else None
-    except (OSError, ValueError, TypeError):
-        return None
+    return extract_duration(probe_media(path))
+
+
+def get_video_codec(streams) -> str | None:
+    for stream in streams:
+        if stream.get('codec_type') == 'video':
+            return stream.get('codec_name')
+    return None
+
+
+def get_audio_codec(streams) -> str | None:
+    for stream in streams:
+        if stream.get('codec_type') == 'audio':
+            return stream.get('codec_name')
+    return None
+
+
+def format_elapsed(seconds: float) -> str:
+    seconds = max(0.0, seconds)
+    if seconds < 60:
+        return f'{seconds:.1f}s'
+    total = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f'{hours}h{minutes:02d}m{secs:02d}s'
+    return f'{minutes}m{secs:02d}s'
+
+
+def format_bytes(size: int) -> str:
+    if size < 1024:
+        return f'{size}B'
+    value = float(size)
+    for unit in ('K', 'M', 'G', 'T'):
+        value /= 1024.0
+        if value < 1024.0 or unit == 'T':
+            return f'{value:.1f}{unit}' if value < 10 else f'{value:.0f}{unit}'
+    return f'{size}B'
+
+
+def format_size_delta(old_size: int, new_size: int) -> str:
+    pct = ((new_size - old_size) / old_size * 100) if old_size > 0 else 0.0
+    if pct == 0:
+        pct_str = '0%'
+    elif abs(pct) < 10:
+        pct_str = f'{pct:+.1f}%'
+    else:
+        pct_str = f'{pct:+.0f}%'
+    return f'{format_bytes(old_size)} -> {format_bytes(new_size)} ({pct_str})'
+
+
+def format_done_stats(stats: dict | None, ok: bool) -> str:
+    if not stats:
+        return ''
+    parts = []
+    elapsed = stats.get('elapsed')
+    if elapsed is not None:
+        parts.append(format_elapsed(elapsed))
+    if not ok:
+        return '  '.join(parts)
+
+    old_size = stats.get('old_size')
+    new_size = stats.get('new_size')
+    if old_size is not None and new_size is not None:
+        size_text = format_size_delta(old_size, new_size)
+        if stats.get('kept_original'):
+            parts.append(f'kept original ({size_text})')
+        else:
+            parts.append(size_text)
+
+    if not stats.get('kept_original'):
+        old_vcodec = stats.get('old_vcodec')
+        new_vcodec = stats.get('new_vcodec')
+        if old_vcodec and new_vcodec:
+            parts.append(f'{old_vcodec} -> {new_vcodec}')
+        elif new_vcodec:
+            parts.append(new_vcodec)
+
+        old_height = stats.get('old_height')
+        new_height = stats.get('new_height')
+        if old_height and new_height and new_height != old_height:
+            parts.append(f'{old_height}p -> {new_height}p')
+        elif old_height:
+            parts.append(f'{old_height}p')
+
+        old_acodec = stats.get('old_acodec')
+        new_acodec = stats.get('new_acodec')
+        if new_acodec and old_acodec:
+            parts.append(f'{old_acodec} -> {new_acodec}')
+        elif new_acodec:
+            parts.append(f'-> {new_acodec}')
+
+    duration = stats.get('duration')
+    if duration is not None and elapsed and elapsed > 0:
+        speed = duration / elapsed
+        if math.isfinite(speed) and speed > 0:
+            parts.append(f'{speed:.2f}x')
+
+    return '  '.join(parts)
 
 
 class StatusBoard:
@@ -645,13 +756,15 @@ class StatusBoard:
             if values.get('progress') == 'end':
                 row['state'] = 'finishing'
 
-    def finish(self, path, ok):
+    def finish(self, path, ok, stats=None):
         with PRINT_LOCK:
             self.clear()
             self.rows.pop(path, None)
             self.done += bool(ok)
             self.failed += not ok
-            print(f"{'done' if ok else 'failed'}: {terminal_text(path, 1000)}", flush=True)
+            summary = format_done_stats(stats, ok)
+            suffix = f'  {summary}' if summary else ''
+            print(f"{'done' if ok else 'failed'}: {terminal_text(path, 1000)}{suffix}", flush=True)
             self.draw()
 
     def clear(self):
@@ -713,12 +826,26 @@ def process_path(path, number, total_paths=1, usable_cpus=None, controller=None)
         return shrink(path, total_paths=total_paths, usable_cpus=usable_cpus, controller=controller)
     BOARD.start(path, number)
     ok = False
+    stats = {}
+    started = time.monotonic()
     try:
-        BOARD.duration(path, get_duration(path))
-        ok = shrink(path, total_paths=total_paths, usable_cpus=usable_cpus, controller=controller)
+        info = probe_media(path)
+        duration = extract_duration(info)
+        if duration is not None:
+            stats['duration'] = duration
+        BOARD.duration(path, duration)
+        ok = shrink(
+            path,
+            total_paths=total_paths,
+            usable_cpus=usable_cpus,
+            controller=controller,
+            stream_info=info,
+            stats=stats,
+        )
         return ok
     finally:
-        BOARD.finish(path, ok)
+        stats['elapsed'] = time.monotonic() - started
+        BOARD.finish(path, ok, stats=stats)
 
 
 def normalize_parallel_argv(argv):
@@ -852,15 +979,13 @@ def main():
     return failures
 
 
-def options_for(path) -> dict:
+def options_for(path, streams=None) -> dict:
     """Per-file options; ARGS is never mutated so files can run in parallel."""
     vertical = ARGS.vertical
     opus = ARGS.opus
     drops = list(ARGS.drop)
-    streams = []
-
-    if ARGS.auto or ARGS.srt:
-        streams = get_stream_info(path).get('streams', [])
+    if streams is None:
+        streams = get_stream_info(path).get('streams', []) if (ARGS.auto or ARGS.srt) else []
 
     if ARGS.auto:
         if audio_br := get_audio_bitrate(streams):
@@ -965,9 +1090,46 @@ def choose_x265_pools(cfg, path: str, total_paths: int, usable_cpus: int | None)
     return None
 
 
-def shrink(path: str, total_paths: int = 1, usable_cpus: int | None = None, controller=None) -> bool:
+def shrink(
+    path: str,
+    total_paths: int = 1,
+    usable_cpus: int | None = None,
+    controller=None,
+    stream_info: dict | None = None,
+    stats: dict | None = None,
+) -> bool:
     "Returns True if the file was shrunk (or a script was requested)."
-    cfg = options_for(path)
+    started = time.monotonic()
+    local_stats = stats if stats is not None else {}
+    info = stream_info
+    if info is None and not ARGS.script and (ARGS.auto or ARGS.srt or ARGS.parallel == 'auto' or BOARD is None):
+        info = probe_media(path)
+    preloaded_streams = info.get('streams', []) if isinstance(info, dict) else None
+    cfg = options_for(path, streams=preloaded_streams)
+    streams = cfg['streams']
+    if not streams and not ARGS.script and info is None:
+        info = probe_media(path)
+        streams = info.get('streams', []) if isinstance(info, dict) else []
+    if 'duration' not in local_stats and isinstance(info, dict):
+        if (dur := extract_duration(info)) is not None:
+            local_stats['duration'] = dur
+    if old_vcodec := get_video_codec(streams):
+        local_stats['old_vcodec'] = old_vcodec
+    if old_vcodec or not streams:
+        local_stats['new_vcodec'] = 'hevc'
+    try:
+        if wh := get_video_wh(streams):
+            local_stats['old_height'] = wh[1]
+    except (ValueError, TypeError, KeyError):
+        pass
+    if cfg['vertical']:
+        local_stats['new_height'] = cfg['vertical']
+    old_acodec = get_audio_codec(streams)
+    if old_acodec:
+        local_stats['old_acodec'] = old_acodec
+    if cfg['opus'] and (old_acodec or not streams):
+        local_stats['new_acodec'] = 'opus'
+
     dirname = os.path.dirname(path) or "."
     basename = os.path.basename(path)
 
@@ -1037,21 +1199,34 @@ def shrink(path: str, total_paths: int = 1, usable_cpus: int | None = None, cont
 
     use_nice = ARGS.parallel == 'auto' and not ARGS.script
     if not run_ffmpeg(opts, env, nice=use_nice, controller=controller):
+        local_stats.setdefault('elapsed', time.monotonic() - started)
         say(f"ffmpeg failed for: {path}")
         return False
 
-    if os.path.getsize(temp) >= os.path.getsize(path):
+    old_size = os.path.getsize(path)
+    new_size = os.path.getsize(temp)
+    local_stats['old_size'] = old_size
+    local_stats['new_size'] = new_size
+
+    if new_size >= old_size:
+        local_stats['kept_original'] = True
+        local_stats.setdefault('elapsed', time.monotonic() - started)
         say(f"not smaller, keeping original: {path}")
         os.remove(temp)
         try:
             os.remove(f"{dirname}/0,log,{basename}.log")
         except FileNotFoundError:
             pass
+        if BOARD is None:
+            say(f"done: {terminal_text(path, 1000)}  {format_done_stats(local_stats, True)}")
         return True
 
     run_touch(path, temp)
     os.rename(temp, output)
     os.rename(path, f"{path}.processed")
+    local_stats.setdefault('elapsed', time.monotonic() - started)
+    if BOARD is None:
+        say(f"done: {terminal_text(path, 1000)}  {format_done_stats(local_stats, True)}")
     return True
 
 
