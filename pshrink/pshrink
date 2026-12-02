@@ -757,11 +757,24 @@ def parse_parallel(value: str) -> int | str:
     return n
 
 
+def parse_crf(value: str) -> int:
+    """Accept an absolute crf (0-51) or a signed offset from the default (27)."""
+    text = value.strip()
+    relative = text[:1] in ('+', '-')
+    try:
+        crf = (27 if relative else 0) + int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid crf: {value!r}") from None
+    if not 0 <= crf <= 51:
+        raise argparse.ArgumentTypeError(f"crf out of range 0-51: {value!r}")
+    return crf
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False)
 
     parser.add_argument('paths', nargs='+', help='paths to process')
-    parser.add_argument('--crf', default=27, type=int, help='target crf (default 27) or relative -n/+n to default')
+    parser.add_argument('--crf', default=27, type=parse_crf, help='target crf 0-51 (default 27), or +n/-n relative to 27')
     parser.add_argument('--vertical', '-v', default=0, type=int, help='target vertical pixels')
     parser.add_argument('--p720', '--720p', default=False, action='store_true', help='same as --veritcal=720')
     parser.add_argument('--p1080', '--1080p', default=False, action='store_true', help='same as --vertical=1080')
@@ -793,10 +806,6 @@ def main():
 
     if ARGS.p1080:
         ARGS.vertical = 1080
-
-    if ARGS.crf < 5:
-        # treat this as relative to 27 (positive or negative)
-        ARGS.crf = 27 + ARGS.crf
 
     failures = 0
     paths = [path for path in ARGS.paths if not already_done(path)]
