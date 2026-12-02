@@ -129,6 +129,72 @@ class BoardTests(unittest.TestCase):
         with patch.object(pshrink, 'get_stream_info', side_effect=FileNotFoundError):
             self.assertIsNone(pshrink.get_duration('a.mkv'))
 
+    def test_done_stats_formatting(self):
+        self.assertEqual(pshrink.format_elapsed(9.44), '9.4s')
+        self.assertEqual(pshrink.format_elapsed(65.0), '1m05s')
+        self.assertEqual(pshrink.format_elapsed(3661.0), '1h01m01s')
+        self.assertEqual(pshrink.format_bytes(500), '500B')
+        self.assertEqual(pshrink.format_bytes(1536), '1.5K')
+        self.assertEqual(pshrink.format_bytes(25 * 1024 ** 2), '25M')
+        self.assertEqual(pshrink.format_bytes(2 * 1024 ** 3), '2.0G')
+
+        self.assertEqual(pshrink.format_size_delta(1000, 1000), '1000B -> 1000B (0%)')
+        self.assertEqual(pshrink.format_size_delta(1000, 996), '1000B -> 996B (-0.4%)')
+        self.assertEqual(pshrink.format_size_delta(1000, 350), '1000B -> 350B (-65%)')
+
+        summary = pshrink.format_done_stats({
+            'elapsed': 125.0,
+            'old_size': 2 * 1024 ** 3,
+            'new_size': 512 * 1024 ** 2,
+            'old_vcodec': 'h264',
+            'new_vcodec': 'hevc',
+            'old_height': 2160,
+            'new_height': 1080,
+            'old_acodec': 'aac',
+            'new_acodec': 'opus',
+            'duration': 250.0,
+        }, True)
+        self.assertEqual(
+            summary,
+            '2m05s  2.0G -> 512M (-75%)  h264 -> hevc  2160p -> 1080p  aac -> opus  2.00x',
+        )
+
+        kept = pshrink.format_done_stats({
+            'elapsed': 12.3,
+            'old_size': 100 * 1024 ** 2,
+            'new_size': 110 * 1024 ** 2,
+            'kept_original': True,
+            'old_vcodec': 'hevc',
+            'new_vcodec': 'hevc',
+            'duration': 24.6,
+        }, True)
+        self.assertEqual(kept, '12.3s  kept original (100M -> 110M (+10%))  2.00x')
+        self.assertNotIn('hevc -> hevc', kept)
+
+        failed = pshrink.format_done_stats({
+            'elapsed': 4.2,
+            'old_vcodec': 'h264',
+            'new_vcodec': 'hevc',
+        }, False)
+        self.assertEqual(failed, '4.2s')
+
+        board = pshrink.StatusBoard(False, 1)
+        board.start('movie.mkv', 1)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            board.finish('movie.mkv', True, stats={
+                'elapsed': 10.0,
+                'old_size': 1000,
+                'new_size': 400,
+                'old_vcodec': 'vp9',
+                'new_vcodec': 'hevc',
+                'duration': 20.0,
+            })
+        self.assertEqual(
+            output.getvalue().strip(),
+            'done: movie.mkv  10.0s  1000B -> 400B (-60%)  vp9 -> hevc  2.00x',
+        )
+
 
 class ProcessTests(unittest.TestCase):
     def setUp(self):
@@ -263,6 +329,47 @@ with open(sys.argv[-2], 'w') as f:
         self.assertIn(b'Ctrl+C', output)
         self.assertIn(b'\033[1A\033[2K', output)
         self.assertEqual(len((self.directory / 'commands.jsonl').read_text().splitlines()), 1)
+
+    def test_done_line_includes_codec_size_resolution_and_elapsed_stats(self):
+        self.make_exe('ffprobe', '''import json
+print(json.dumps({
+    'format': {'duration': '10'},
+    'streams': [
+        {'index': 0, 'codec_type': 'video', 'codec_name': 'h264', 'width': 3840, 'height': 2160},
+        {'index': 1, 'codec_type': 'audio', 'codec_name': 'aac', 'bit_rate': '192000'},
+    ],
+}))
+''')
+        code, output = self.run_tty(['--auto', 'a.mkv'], env={'TEST_DELAY': '0.01'})
+        self.assertEqual(code, 0, output)
+        self.assertRegex(
+            output,
+            rb'done: a\.mkv  \d+\.\d+s  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus  \d+\.\d+x',
+        )
+
+        # Kept original when output is larger than input.
+        (self.directory / 'b.mkv').write_text('tiny')
+        code, output = self.run_tty(['--auto', 'b.mkv'], env={'TEST_DELAY': '0.01'})
+        self.assertEqual(code, 0, output)
+        self.assertRegex(
+            output,
+            rb'done: b\.mkv  \d+\.\d+s  kept original \(4B -> 7B \(\+75%\)\)',
+        )
+
+        # Pipe / --no-status mode also logs done stats.
+        (self.directory / 'c.mkv').write_text('input' * 100)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--auto', '--no-status', 'c.mkv'],
+            cwd=self.directory,
+            env=self.env,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(
+            result.stdout,
+            rb'done: c\.mkv  \d+\.\d+s  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus  \d+\.\d+x',
+        )
 
 
 if __name__ == '__main__':
