@@ -667,15 +667,17 @@ def format_bytes(size: int) -> str:
     return f'{size}B'
 
 
-def format_size_delta(old_size: int, new_size: int) -> str:
+def format_size_pct(old_size: int, new_size: int) -> str:
     pct = ((new_size - old_size) / old_size * 100) if old_size > 0 else 0.0
     if pct == 0:
-        pct_str = '0%'
-    elif abs(pct) < 10:
-        pct_str = f'{pct:+.1f}%'
-    else:
-        pct_str = f'{pct:+.0f}%'
-    return f'{format_bytes(old_size)} -> {format_bytes(new_size)} ({pct_str})'
+        return '0%'
+    if abs(pct) < 10:
+        return f'{pct:+.1f}%'
+    return f'{pct:+.0f}%'
+
+
+def format_size_delta(old_size: int, new_size: int) -> str:
+    return f'{format_bytes(old_size)} -> {format_bytes(new_size)}'
 
 
 def format_done_stats(stats: dict | None, ok: bool) -> str:
@@ -686,11 +688,11 @@ def format_done_stats(stats: dict | None, ok: bool) -> str:
     old_size = stats.get('old_size')
     new_size = stats.get('new_size')
     if old_size is not None and new_size is not None:
-        size_text = format_size_delta(old_size, new_size)
+        # Percentage first, right-justified, so the remaining columns start aligned.
+        parts.append(f'{format_size_pct(old_size, new_size):>5}')
+        parts.append(format_size_delta(old_size, new_size))
         if stats.get('kept_original'):
-            parts.append(f'kept original ({size_text})')
-        else:
-            parts.append(size_text)
+            parts.append('kept original')
 
     if not stats.get('kept_original'):
         old_vcodec = stats.get('old_vcodec')

@@ -135,9 +135,13 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(pshrink.format_bytes(25 * 1024 ** 2), '25M')
         self.assertEqual(pshrink.format_bytes(2 * 1024 ** 3), '2.0G')
 
-        self.assertEqual(pshrink.format_size_delta(1000, 1000), '1000B -> 1000B (0%)')
-        self.assertEqual(pshrink.format_size_delta(1000, 996), '1000B -> 996B (-0.4%)')
-        self.assertEqual(pshrink.format_size_delta(1000, 350), '1000B -> 350B (-65%)')
+        self.assertEqual(pshrink.format_size_delta(1000, 1000), '1000B -> 1000B')
+        self.assertEqual(pshrink.format_size_delta(1000, 996), '1000B -> 996B')
+        self.assertEqual(pshrink.format_size_delta(1000, 350), '1000B -> 350B')
+        self.assertEqual(pshrink.format_size_pct(1000, 1000), '0%')
+        self.assertEqual(pshrink.format_size_pct(1000, 996), '-0.4%')
+        self.assertEqual(pshrink.format_size_pct(1000, 350), '-65%')
+        self.assertEqual(pshrink.format_size_pct(1000, 1500), '+50%')
 
         summary = pshrink.format_done_stats({
             'elapsed': 125.0,
@@ -153,7 +157,7 @@ class BoardTests(unittest.TestCase):
         }, True)
         self.assertEqual(
             summary,
-            '2.0G -> 512M (-75%)  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            ' -75%  2.0G -> 512M  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
         kept = pshrink.format_done_stats({
@@ -165,7 +169,7 @@ class BoardTests(unittest.TestCase):
             'new_vcodec': 'hevc',
             'duration': 24.6,
         }, True)
-        self.assertEqual(kept, 'kept original (100M -> 110M (+10%))')
+        self.assertEqual(kept, ' +10%  100M -> 110M  kept original')
         self.assertNotIn('hevc -> hevc', kept)
 
         self.assertEqual(pshrink.format_done_stats({'elapsed': 4.2, 'old_vcodec': 'h264'}, False), '')
@@ -189,7 +193,7 @@ class BoardTests(unittest.TestCase):
         lines = output.getvalue().splitlines()
         self.assertEqual(
             lines[0],
-            '  1/10  done    2.000x      00:02:05  movie.mkv  1000B -> 400B (-60%)  vp9 -> hevc',
+            '  1/10  done    2.000x      00:02:05  movie.mkv   -60%  1000B -> 400B  vp9 -> hevc',
         )
         self.assertIn(' 10/10   50%    1.500x  ETA 00:00:34  other.mkv', lines[1])
         self.assertEqual(lines[0].index('movie.mkv'), lines[1].index('other.mkv'))
@@ -352,7 +356,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
         # Kept original when output is larger than input.
@@ -361,7 +365,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv  kept original \(4B -> 7B \(\+75%\)\)',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv   \+75%  4B -> 7B  kept original',
         )
 
         # Pipe / --no-status mode also logs the same n/m done line and stats.
@@ -377,7 +381,7 @@ print(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(
             result.stdout,
-            rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
 
