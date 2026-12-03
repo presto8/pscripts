@@ -143,9 +143,13 @@ class BoardTests(unittest.TestCase):
             'h264 8192k -> x265',
         )
         self.assertEqual(pshrink.format_encode_plan([], {'vertical': 0, 'opus': True}), '')
+        self.assertEqual(
+            pshrink.format_encode_plan(streams, {'vertical': 1080, 'opus': True, 'auto': True}),
+            'auto: h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus',
+        )
 
     def test_board_prints_plan_on_the_right(self):
-        plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'
+        plan = 'auto: h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'
         board = pshrink.StatusBoard(True, 1)
         board.start('movie.mkv', 1)
         board.duration('movie.mkv', 100)
