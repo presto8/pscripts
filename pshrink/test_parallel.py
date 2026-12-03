@@ -34,6 +34,9 @@ loader.exec_module(pshrink)
 class CliTests(unittest.TestCase):
     def test_parallel_variants(self):
         self.assertEqual(pshrink.parse_args(['a.mkv']).parallel, 1)
+        self.assertEqual(pshrink.parse_args(['a.mkv', 'b.mkv']).parallel, 'auto')
+        self.assertEqual(pshrink.parse_args(['--parallel', '1', 'a.mkv', 'b.mkv']).parallel, 1)
+        self.assertEqual(pshrink.parse_args(['--parallel=1', 'a.mkv', 'b.mkv']).parallel, 1)
 
         args = pshrink.parse_args(['--parallel', 'a.mkv', 'b.mkv'])
         self.assertEqual(args.parallel, 'auto')
@@ -421,6 +424,22 @@ with open(sys.argv[-2], 'w') as f:
     def test_auto_parallel_uses_nice_and_pools_in_pipe_mode(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), '--parallel', 'a.mkv', 'c_4k.mkv'],
+            cwd=self.directory, env=self.env, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        nice_calls = [json.loads(line) for line in (self.directory / 'nice_calls.jsonl').read_text().splitlines()]
+        self.assertEqual(len(nice_calls), 2)
+        self.assertTrue(all(call[:2] == ['-n', '10'] for call in nice_calls))
+
+        commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
+        self.assertEqual(len(commands), 2)
+        by_input = {cmd[cmd.index('-i') + 1]: cmd for cmd in commands}
+        self.assertEqual(by_input['a.mkv'][by_input['a.mkv'].index('-x265-params') + 1], 'pools=4')
+        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=6')
+
+    def test_auto_parallel_engages_automatically_for_multiple_files(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), 'a.mkv', 'c_4k.mkv'],
             cwd=self.directory, env=self.env, capture_output=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
