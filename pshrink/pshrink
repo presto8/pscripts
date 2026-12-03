@@ -28,6 +28,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 
 PRINT_LOCK = threading.Lock()
 BOARD = None
+DEBUG = bool(os.environ.get('PSHRINK_DEBUG'))
 AUTO_CPU_TARGET = 0.80
 AUTO_CPU_PAUSE = 0.90
 AUTO_CPU_RESUME = 0.70
@@ -172,6 +173,7 @@ class ActiveJobController:
     def register(self, path: str, process):
         with self.lock:
             self._running[path] = process
+            debug(f'register {path} pid={getattr(process, "pid", "?")} running={len(self._running)} paused={len(self._paused)}')
 
     def unregister(self, path: str, process):
         with self.lock:
@@ -180,6 +182,7 @@ class ActiveJobController:
             entry = self._paused.get(path)
             if entry is not None and entry[0] is process:
                 self._paused.pop(path, None)
+            debug(f'unregister {path} pid={getattr(process, "pid", "?")} running={len(self._running)} paused={len(self._paused)}')
 
     def counts(self) -> tuple[int, int]:
         with self.lock:
@@ -199,8 +202,10 @@ class ActiveJobController:
             path = next(reversed(self._running))
             process = self._running.pop(path)
             if not self.signal_fn(process, signal.SIGSTOP):
+                debug(f'failed to SIGSTOP {path} pid={getattr(process, "pid", "?")}')
                 return None
             self._paused[path] = (process, reason)
+            debug(f'SIGSTOP {path} pid={getattr(process, "pid", "?")} reason={reason} running={len(self._running)} paused={len(self._paused)}')
         if board is not None:
             board.set_paused(path, True)
         return path
@@ -214,6 +219,7 @@ class ActiveJobController:
             process, _ = self._paused.pop(path)
             if self.signal_fn(process, signal.SIGCONT):
                 self._running[path] = process
+            debug(f'SIGCONT {path} pid={getattr(process, "pid", "?")} running={len(self._running)} paused={len(self._paused)}')
         if board is not None:
             board.set_paused(path, False)
         return path
@@ -226,6 +232,8 @@ class ActiveJobController:
             for path, (process, _) in items:
                 if self.signal_fn(process, signal.SIGCONT):
                     self._running[path] = process
+            if items:
+                debug(f'SIGCONT all: {[path for path, _ in items]}')
         if board is not None:
             for path, _ in items:
                 board.set_paused(path, False)
@@ -378,6 +386,13 @@ def run_adaptive(
     sample_time = None
     sample_cpu = None
     overload_since = None
+    debug(
+        f'run_adaptive jobs={len(paths)} max_workers={max_workers} '
+        f'cpu pause>={AUTO_CPU_PAUSE:.2f} resume<{AUTO_CPU_RESUME:.2f} '
+        f'psi pause>={AUTO_PSI_LIMIT:.1f} resume<{AUTO_PSI_RESUME:.1f} '
+        f'mem_per_job={mem_per_job / 1024**3:.1f}G ramp={ramp_interval:.0f}s '
+        f'window={sample_window:.0f}s hold={pause_hold:.0f}s'
+    )
 
     def sync_telemetry(hold_reason=None):
         if telemetry is None:
@@ -397,9 +412,11 @@ def run_adaptive(
             while pending or futures:
                 now = clock_fn()
                 running_cnt, paused_cnt = controller.counts() if controller is not None else (len(futures), 0)
+                debug(f't={now:.1f} running={running_cnt} paused={paused_cnt} pending={len(pending)} futures={len(futures)}')
 
                 if pending and not futures:
                     number, path = pending.popleft()
+                    debug(f't={now:.1f} launch {number} {path} (first job)')
                     futures[pool.submit(worker_fn, path, number)] = path
                     last_action = now
                     sample_time = None
@@ -433,36 +450,51 @@ def run_adaptive(
                         sample_time = now
                         psi = psi_fn()
                         mem_avail = mem_fn()
+                        debug(
+                            f't={now:.1f} sample since_action={since_action:.1f}s '
+                            f'busy={_fmt_pct(busy)} psi={_fmt_num(psi)} '
+                            f'mem={_fmt_gib(mem_avail)} overload_since={_fmt_time(overload_since)}'
+                        )
 
                         if need_resume:
                             if can_resume_paused(busy, psi, mem_avail, mem_per_job):
-                                controller.resume_oldest()
+                                resumed = controller.resume_oldest()
+                                debug(f't={now:.1f} resume {resumed} (headroom)')
                                 last_action = now
                                 sample_time = None
                                 sample_cpu = None
                                 overload_since = None
                                 sync_telemetry(None)
                                 continue
+                            debug(f't={now:.1f} keep {paused_cnt} job(s) paused (no headroom)')
 
                         over = overload_reason(busy, psi, mem_avail) if need_pause_watch else None
                         if over is not None:
                             if overload_since is None:
                                 overload_since = now
-                            if now - overload_since >= pause_hold:
-                                if controller.pause_newest(over) is not None:
+                            held = now - overload_since
+                            if held >= pause_hold:
+                                paused_path = controller.pause_newest(over)
+                                if paused_path is not None:
+                                    debug(f't={now:.1f} pause {paused_path} reason={over} after {held:.1f}s')
                                     last_action = now
                                     sample_time = None
                                     sample_cpu = None
                                     overload_since = None
                                     sync_telemetry(f'hold: {over}')
                                     continue
-                        else:
+                                debug(f't={now:.1f} pause_newest({over}) found no running job (running={running_cnt})')
+                            else:
+                                debug(f't={now:.1f} overload {over} for {held:.1f}s (hold {pause_hold:.0f}s)')
+                        elif overload_since is not None:
+                            debug(f't={now:.1f} overload cleared, resetting hold timer')
                             overload_since = None
 
                         if need_launch:
                             reason = scale_up_block_reason(busy, psi, mem_avail, mem_per_job)
                             if reason is None:
                                 number, path = pending.popleft()
+                                debug(f't={now:.1f} launch {number} {path} (headroom, running={running_cnt})')
                                 futures[pool.submit(worker_fn, path, number)] = path
                                 last_action = now
                                 sample_time = None
@@ -470,6 +502,7 @@ def run_adaptive(
                                 overload_since = None
                                 sync_telemetry(None)
                                 continue
+                            debug(f't={now:.1f} hold launch: {reason}')
                             if telemetry is not None:
                                 telemetry.record_gate(busy, psi, mem_avail, reason)
                         elif telemetry is not None:
@@ -494,6 +527,34 @@ def run_adaptive(
             for future in futures:
                 future.cancel()
     return failures
+
+
+def debug(*args):
+    """Opt-in diagnostics (--debug or PSHRINK_DEBUG=1), written to stderr."""
+    if not DEBUG:
+        return
+    with PRINT_LOCK:
+        if BOARD is not None:
+            BOARD.clear()
+        print('pshrink debug:', *args, file=sys.stderr, flush=True)
+        if BOARD is not None:
+            BOARD.draw()
+
+
+def _fmt_pct(value):
+    return f'{value * 100:.0f}%' if value is not None else 'n/a'
+
+
+def _fmt_num(value):
+    return f'{value:.1f}' if value is not None else 'n/a'
+
+
+def _fmt_gib(value):
+    return f'{value / 1024**3:.1f}G' if value is not None else 'n/a'
+
+
+def _fmt_time(value):
+    return f'{value:.1f}s' if value is not None else 'none'
 
 
 def say(*args, **kwargs):
@@ -899,6 +960,8 @@ def parse_args(argv=None):
                         help="number of videos to encode in parallel (default: auto for multiple files, 1 for a single file; bare --parallel or 'auto' adapts to CPU/RAM load)")
     parser.add_argument('--status', action=argparse.BooleanOptionalAction, default=None,
                         help='show per-job progress (default: on a terminal; forced non-terminal output uses plain snapshots; --no-status keeps ffmpeg/ffpb output)')
+    parser.add_argument('--debug', default=False, action='store_true',
+                        help='log adaptive scheduler CPU/PSI/memory samples and pause/resume decisions to stderr')
 
     raw_argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(normalize_parallel_argv(raw_argv))
@@ -908,7 +971,8 @@ def parse_args(argv=None):
 
 
 def main():
-    global BOARD
+    global BOARD, DEBUG
+    DEBUG = DEBUG or ARGS.debug
     if ARGS.idle:
         wait_until_idle()
 
@@ -928,6 +992,10 @@ def main():
     telemetry = None
     max_workers = 1
     mem_per_job = MEM_PER_JOB_BYTES
+    debug(
+        f'main paths={len(paths)} parallel={ARGS.parallel!r} script={ARGS.script} '
+        f'status={enabled} usable_cpus={usable_cpus} debug={DEBUG}'
+    )
     if ARGS.parallel == 'auto' and not ARGS.script:
         max_workers = max(1, min(len(paths), usable_cpus // 3))
         mem_per_job = MEM_PER_SLOW_JOB_BYTES if (ARGS.slow or ARGS.vertical > 1080) else MEM_PER_JOB_BYTES
@@ -949,6 +1017,7 @@ def main():
                 )
             else:
                 workers = 1 if ARGS.script else (1 if ARGS.parallel == 'auto' else ARGS.parallel)
+                debug(f'scheduler: fixed parallelism, workers={workers}; pause/resume disabled')
                 pool = ThreadPoolExecutor(max_workers=workers)
                 try:
                     futures = {
