@@ -34,6 +34,8 @@ loader.exec_module(pshrink)
 class CliTests(unittest.TestCase):
     def test_parallel_variants(self):
         self.assertEqual(pshrink.parse_args(['a.mkv']).parallel, 1)
+        self.assertFalse(pshrink.parse_args(['a.mkv']).debug)
+        self.assertTrue(pshrink.parse_args(['--debug', 'a.mkv']).debug)
         self.assertEqual(pshrink.parse_args(['a.mkv', 'b.mkv']).parallel, 'auto')
         self.assertEqual(pshrink.parse_args(['--parallel', '1', 'a.mkv', 'b.mkv']).parallel, 1)
         self.assertEqual(pshrink.parse_args(['--parallel=1', 'a.mkv', 'b.mkv']).parallel, 1)
