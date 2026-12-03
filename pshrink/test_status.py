@@ -149,15 +149,28 @@ class BoardTests(unittest.TestCase):
         board = pshrink.StatusBoard(True, 1)
         board.start('movie.mkv', 1)
         board.duration('movie.mkv', 100)
-        board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x'})
         board.set_plan('movie.mkv', plan)
+
+        # Too early for a stable output-bitrate estimate.
+        board.progress('movie.mkv', {'out_time_us': '4000000', 'speed': '2.0x',
+                                     'total_size': '600000'})
         output = io.StringIO()
-        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((120, 8))):
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        self.assertNotIn('~', output.getvalue())
+
+        # 3.75 MB written over 25 s of media -> 1200 kbit/s.
+        board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x',
+                                     'total_size': '3750000'})
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
             with contextlib.redirect_stdout(output):
                 board.draw()
         line = output.getvalue().rstrip('\n')
-        self.assertEqual(len(line), 119)
-        self.assertTrue(line.endswith(plan))
+        expected_plan = plan.replace(' -> x265', ' -> x265 (~1200k)')
+        self.assertEqual(len(line), 139)
+        self.assertTrue(line.endswith(expected_plan))
         self.assertIn('movie.mkv', line)
 
         # Narrow terminals keep the filename and drop the plan.
