@@ -707,7 +707,9 @@ def format_encode_plan(streams, cfg) -> str:
         source = ' '.join(filter(None, (audio.get('codec_name'), format_bitrate(audio.get('bit_rate')))))
         parts.append(f'{source} -> opus' if source else '-> opus')
 
-    return ', '.join(parts)
+    if not parts:
+        return ''
+    return ('auto: ' if cfg.get('auto') else '') + ', '.join(parts)
 
 
 def get_total_bitrate(info, streams) -> int | None:
@@ -1212,7 +1214,7 @@ def options_for(path, streams=None) -> dict:
         # any data tracks to avoid ffmpeg errors.
         drops += get_data_tracks(streams)
 
-    return {'vertical': vertical, 'opus': opus, 'drops': drops, 'streams': streams}
+    return {'vertical': vertical, 'opus': opus, 'drops': drops, 'streams': streams, 'auto': ARGS.auto}
 
 
 def other_tasks_running() -> bool:
