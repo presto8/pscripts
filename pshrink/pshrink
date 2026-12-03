@@ -339,7 +339,7 @@ class AutoTelemetry:
             if self.paused:
                 status = f'paused: {self.paused_reason}' if self.paused_reason else 'paused'
             elif self.pending == 0:
-                status = 'draining'
+                status = 'encoding' if self.active else 'draining'
             elif self.active >= self.max_workers:
                 status = 'at max'
             elif self.last_launch is not None and now - self.last_launch < self.ramp_interval:
