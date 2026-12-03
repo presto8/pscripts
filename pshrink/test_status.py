@@ -384,6 +384,38 @@ print(json.dumps({
             rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
+    def test_moves_successful_ffreport_to_logs_dir_and_keeps_failure_log(self):
+        self.make_exe('ffmpeg', '''
+import os, sys
+ffreport = os.environ.get('FFREPORT', '')
+if ffreport.startswith('file='):
+    report_file = ffreport[5:].rsplit(':level=', 1)[0]
+    with open(report_file, 'w') as f:
+        f.write('ffmpeg log output\\n')
+if os.environ.get('TEST_FAIL'):
+    sys.exit(1)
+with open(sys.argv[-2], 'w') as f:
+    f.write('encoded')
+''')
+        code, output = self.run_tty(['a.mkv'])
+        self.assertEqual(code, 0, output)
+        self.assertFalse((self.directory / '0,log,a.mkv.log').exists())
+        self.assertEqual((self.directory / 'logs' / 'a.mkv.log').read_text(), 'ffmpeg log output\n')
+
+        code, output = self.run_tty(['b.mkv'], env={'TEST_FAIL': '1'})
+        self.assertEqual(code, 1, output)
+        self.assertTrue((self.directory / '0,log,b.mkv.log').exists())
+        self.assertFalse((self.directory / 'logs' / 'b.mkv.log').exists())
+
+        # A successful encode that produced a larger file is abandoned, but its
+        # report is still kept in logs/.
+        (self.directory / 'c.mkv').write_text('tiny')
+        code, output = self.run_tty(['c.mkv'])
+        self.assertEqual(code, 0, output)
+        self.assertIn(b'kept original', output)
+        self.assertFalse((self.directory / '0,log,c.mkv.log').exists())
+        self.assertEqual((self.directory / 'logs' / 'c.mkv.log').read_text(), 'ffmpeg log output\n')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1224,7 +1224,8 @@ def shrink(
         opts += ["-ac", "2"]        # downmix to stereo if more channels
 
     env = os.environ.copy()
-    env['FFREPORT'] = f"file={dirname}/0,log,{basename}.log:level=32"
+    report = report_path(dirname, basename)
+    env['FFREPORT'] = f"file={report}:level=32"
 
     if ARGS.crf != 27:
         slugs.append(f"crf{ARGS.crf}")
@@ -1278,10 +1279,9 @@ def shrink(
         local_stats.setdefault('elapsed', time.monotonic() - started)
         say(f"not smaller, keeping original: {path}")
         os.remove(temp)
-        try:
-            os.remove(f"{dirname}/0,log,{basename}.log")
-        except FileNotFoundError:
-            pass
+        # The encode finished successfully even though its output was not
+        # smaller, so keep its report alongside successful encodes.
+        move_report_to_logs(report, dirname, basename)
         if BOARD is None:
             say(format_done_line(path, number, total_paths, True, local_stats))
         return True
@@ -1289,10 +1289,26 @@ def shrink(
     run_touch(path, temp)
     os.rename(temp, output)
     os.rename(path, f"{path}.processed")
+    move_report_to_logs(report, dirname, basename)
     local_stats.setdefault('elapsed', time.monotonic() - started)
     if BOARD is None:
         say(format_done_line(path, number, total_paths, True, local_stats))
     return True
+
+
+def report_path(dirname, basename) -> str:
+    return f"{dirname}/0,log,{basename}.log"
+
+
+def move_report_to_logs(report: str, dirname: str, basename: str) -> str | None:
+    "Move the ffmpeg report for a finished job into dirname/logs/."
+    if not os.path.exists(report):
+        return None
+    logs_dir = os.path.join(dirname, "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    dest = os.path.join(logs_dir, f"{basename}.log")
+    shutil.move(report, dest)
+    return dest
 
 
 def run_ffmpeg(opts, env, nice: bool = False, controller=None) -> bool:
