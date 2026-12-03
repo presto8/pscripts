@@ -904,13 +904,16 @@ def parse_args(argv=None):
     parser.add_argument('--script', default=False, action='store_true', help='create script instead of running ffmpeg')
     parser.add_argument('--stereo', default=False, action='store_true', help="force stereo audio (downmix if more channels)")
     parser.add_argument('--idle', default=False, action='store_true', help='wait for 15 continuous minutes without other pshrink or ffmpeg processes before starting')
-    parser.add_argument('--parallel', default=1, type=parse_parallel, metavar='N|auto',
-                        help="number of videos to encode in parallel (default 1; bare --parallel or 'auto' adapts to CPU/RAM load)")
+    parser.add_argument('--parallel', default=None, type=parse_parallel, metavar='N|auto',
+                        help="number of videos to encode in parallel (default: auto for multiple files, 1 for a single file; bare --parallel or 'auto' adapts to CPU/RAM load)")
     parser.add_argument('--status', action=argparse.BooleanOptionalAction, default=None,
                         help='show per-job progress (default: on a terminal; forced non-terminal output uses plain snapshots; --no-status keeps ffmpeg/ffpb output)')
 
     raw_argv = sys.argv[1:] if argv is None else argv
-    return parser.parse_args(normalize_parallel_argv(raw_argv))
+    args = parser.parse_args(normalize_parallel_argv(raw_argv))
+    if args.parallel is None:
+        args.parallel = 'auto' if len(args.paths) > 1 else 1
+    return args
 
 
 def main():
