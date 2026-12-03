@@ -38,6 +38,7 @@ PAUSE_HOLD_SECONDS = 10.0
 MEM_RESERVE_BYTES = 2 * 1024**3
 MEM_PER_JOB_BYTES = 2 * 1024**3
 MEM_PER_SLOW_JOB_BYTES = 3 * 1024**3
+BITRATE_ESTIMATE_MIN_SECONDS = 5.0
 
 
 def get_usable_cpus() -> int:
@@ -689,6 +690,23 @@ def format_encode_plan(streams, cfg) -> str:
     return ', '.join(parts)
 
 
+def get_total_bitrate(info, streams) -> int | None:
+    """Input container bitrate, falling back to the sum of stream bitrates."""
+    try:
+        bitrate = int(info.get('format', {}).get('bit_rate'))
+    except (AttributeError, TypeError, ValueError):
+        bitrate = 0
+    if bitrate > 0:
+        return bitrate
+    total = 0
+    for stream in streams or []:
+        try:
+            total += int(stream.get('bit_rate'))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return total or None
+
+
 def format_bytes(size: int) -> str:
     if size < 1024:
         return f'{size}B'
@@ -807,13 +825,14 @@ class StatusBoard:
         with PRINT_LOCK:
             self.rows[path] = {'number': number, 'duration': None, 'seconds': 0,
                                'speed': '?', 'state': 'probing', 'paused': False,
-                               'plan': ''}
+                               'plan': '', 'original_bitrate': None}
 
-    def set_plan(self, path, plan: str):
+    def set_plan(self, path, plan: str, original_bitrate: int | None = None):
         with PRINT_LOCK:
             row = self.rows.get(path)
             if row is not None:
                 row['plan'] = plan
+                row['original_bitrate'] = original_bitrate
 
     def set_paused(self, path, paused: bool):
         with PRINT_LOCK:
@@ -829,13 +848,25 @@ class StatusBoard:
     def progress(self, path, values):
         with PRINT_LOCK:
             row = self.rows[path]
+            seconds = None
             try:
                 # ffmpeg's out_time_us AND legacy out_time_ms are microseconds.
                 seconds = float(values.get('out_time_us', values.get('out_time_ms'))) / 1e6
                 if math.isfinite(seconds):
                     row['seconds'] = max(0, seconds)
+                else:
+                    seconds = None
             except (TypeError, ValueError):
                 pass
+            try:
+                total_size = int(values.get('total_size'))
+            except (TypeError, ValueError):
+                total_size = None
+            if total_size is not None and total_size > 0:
+                row['bytes'] = total_size
+                # Average output bitrate so far; skip the noisy first seconds.
+                if seconds and seconds >= BITRATE_ESTIMATE_MIN_SECONDS:
+                    row['bitrate_est'] = total_size * 8 / seconds
             row['speed'] = values.get('speed', row['speed'])
             if values.get('progress') == 'end':
                 row['state'] = 'finishing'
@@ -890,7 +921,15 @@ class StatusBoard:
             prefix = (f" {row['number']:>{position_width}}/{self.total}  {percent}  "
                       f"{speed_text:>{speed_width}}  {eta}")
             available = max(0, columns - len(prefix) - 1)
-            plan = terminal_text(row.get('plan', ''), available)
+            plan = row.get('plan', '')
+            if (estimate := row.get('bitrate_est')):
+                new_bitrate = format_bitrate(estimate)
+                if new_bitrate:
+                    aggregate = new_bitrate
+                    if old_bitrate := format_bitrate(row.get('original_bitrate')):
+                        aggregate = f'{old_bitrate} -> {aggregate}'
+                    plan = f'{plan}  {aggregate}' if plan else aggregate
+            plan = terminal_text(plan, available)
             if plan and available >= len(plan) + 14:
                 name_width = available - len(plan) - 2
                 name = terminal_text(os.path.basename(path), name_width)
@@ -926,12 +965,13 @@ def process_path(path, number, total_paths=1, usable_cpus=None, controller=None)
             stats['duration'] = duration
         BOARD.duration(path, duration)
         streams = info.get('streams', []) if isinstance(info, dict) else []
+        original_bitrate = get_total_bitrate(info, streams)
         try:
             cfg = options_for(path, streams=streams)
             plan = format_encode_plan(cfg['streams'], cfg)
         except (KeyError, TypeError, ValueError):
             plan = ''
-        BOARD.set_plan(path, plan)
+        BOARD.set_plan(path, plan, original_bitrate)
         ok = shrink(
             path,
             number=number,
@@ -1422,7 +1462,7 @@ def run_ffmpeg_progress(opts, env, nice: bool = False, controller=None) -> bool:
             values = {}
             for line in process.stdout:
                 key, separator, value = line.strip().partition('=')
-                if separator and key in {'out_time_us', 'out_time_ms', 'speed', 'progress'}:
+                if separator and key in {'out_time_us', 'out_time_ms', 'total_size', 'speed', 'progress'}:
                     values[key] = value
                 if key == 'progress':
                     BOARD.progress(path, values)

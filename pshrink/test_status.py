@@ -143,21 +143,40 @@ class BoardTests(unittest.TestCase):
             'h264 8192k -> x265',
         )
         self.assertEqual(pshrink.format_encode_plan([], {'vertical': 0, 'opus': True}), '')
+        self.assertEqual(
+            pshrink.get_total_bitrate({'format': {'bit_rate': '8319000'}}, streams),
+            8319000,
+        )
+        self.assertEqual(pshrink.get_total_bitrate({}, streams), 8319000)
+        self.assertIsNone(pshrink.get_total_bitrate(None, []))
 
     def test_board_prints_plan_on_the_right(self):
         plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'
         board = pshrink.StatusBoard(True, 1)
         board.start('movie.mkv', 1)
         board.duration('movie.mkv', 100)
-        board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x'})
-        board.set_plan('movie.mkv', plan)
+        board.set_plan('movie.mkv', plan, 8319000)
+
+        # Too early for a stable output-bitrate estimate.
+        board.progress('movie.mkv', {'out_time_us': '4000000', 'speed': '2.0x',
+                                     'total_size': '600000'})
         output = io.StringIO()
-        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((120, 8))):
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        self.assertNotIn('8319k -> ', output.getvalue())
+
+        # 3.75 MB written over 25 s of media -> 1200 kbit/s.
+        board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x',
+                                     'total_size': '3750000'})
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
             with contextlib.redirect_stdout(output):
                 board.draw()
         line = output.getvalue().rstrip('\n')
-        self.assertEqual(len(line), 119)
-        self.assertTrue(line.endswith(plan))
+        expected_plan = plan + '  8319k -> 1200k'
+        self.assertEqual(len(line), 139)
+        self.assertTrue(line.endswith(expected_plan))
         self.assertIn('movie.mkv', line)
 
         # Narrow terminals keep the filename and drop the plan.
