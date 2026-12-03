@@ -691,7 +691,7 @@ def format_done_stats(stats: dict | None, ok: bool) -> str:
         parts.append(f'{format_size_pct(old_size, new_size):>5}')
         parts.append(format_size_delta(old_size, new_size))
         if stats.get('kept_original'):
-            parts.append('kept original')
+            parts.append('not smaller, kept original')
 
     if not stats.get('kept_original'):
         old_vcodec = stats.get('old_vcodec')
@@ -1277,7 +1277,6 @@ def shrink(
     if new_size >= old_size:
         local_stats['kept_original'] = True
         local_stats.setdefault('elapsed', time.monotonic() - started)
-        say(f"not smaller, keeping original: {path}")
         os.remove(temp)
         # The encode finished successfully even though its output was not
         # smaller, so keep its report alongside successful encodes.
