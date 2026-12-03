@@ -129,6 +129,46 @@ class BoardTests(unittest.TestCase):
         with patch.object(pshrink, 'get_stream_info', side_effect=FileNotFoundError):
             self.assertIsNone(pshrink.get_duration('a.mkv'))
 
+    def test_encode_plan_formatting(self):
+        streams = [
+            {'codec_type': 'video', 'codec_name': 'h264', 'bit_rate': '8192000', 'height': 2160},
+            {'codec_type': 'audio', 'codec_name': 'aac', 'bit_rate': '127000'},
+        ]
+        self.assertEqual(
+            pshrink.format_encode_plan(streams, {'vertical': 1080, 'opus': True}),
+            'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus',
+        )
+        self.assertEqual(
+            pshrink.format_encode_plan(streams, {'vertical': 0, 'opus': False}),
+            'h264 8192k -> x265',
+        )
+        self.assertEqual(pshrink.format_encode_plan([], {'vertical': 0, 'opus': True}), '')
+
+    def test_board_prints_plan_on_the_right(self):
+        plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'
+        board = pshrink.StatusBoard(True, 1)
+        board.start('movie.mkv', 1)
+        board.duration('movie.mkv', 100)
+        board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x'})
+        board.set_plan('movie.mkv', plan)
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((120, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        line = output.getvalue().rstrip('\n')
+        self.assertEqual(len(line), 119)
+        self.assertTrue(line.endswith(plan))
+        self.assertIn('movie.mkv', line)
+
+        # Narrow terminals keep the filename and drop the plan.
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((40, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        line = output.getvalue().rstrip('\n')
+        self.assertTrue(line.endswith('movie.mkv'))
+        self.assertNotIn('h264', line)
+
     def test_done_stats_formatting(self):
         self.assertEqual(pshrink.format_bytes(500), '500B')
         self.assertEqual(pshrink.format_bytes(1536), '1.5K')
