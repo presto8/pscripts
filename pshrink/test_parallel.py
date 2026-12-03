@@ -175,6 +175,8 @@ class TelemetryRowTests(unittest.TestCase):
         self.assertTrue(telemetry.format_line().endswith('at max'))
 
         telemetry.update_scheduler(active=3, pending=0, last_launch=16.0)
+        self.assertTrue(telemetry.format_line().endswith('encoding'))
+        telemetry.update_scheduler(active=0, pending=0, last_launch=16.0)
         self.assertTrue(telemetry.format_line().endswith('draining'))
 
         telemetry.update_scheduler(active=1, pending=2, last_launch=16.0, paused=1, paused_reason='cpu')
