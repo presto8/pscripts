@@ -604,18 +604,6 @@ def get_audio_codec(streams) -> str | None:
     return None
 
 
-def format_elapsed(seconds: float) -> str:
-    seconds = max(0.0, seconds)
-    if seconds < 60:
-        return f'{seconds:.1f}s'
-    total = int(round(seconds))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f'{hours}h{minutes:02d}m{secs:02d}s'
-    return f'{minutes}m{secs:02d}s'
-
-
 def format_bytes(size: int) -> str:
     if size < 1024:
         return f'{size}B'
@@ -639,14 +627,9 @@ def format_size_delta(old_size: int, new_size: int) -> str:
 
 
 def format_done_stats(stats: dict | None, ok: bool) -> str:
-    if not stats:
+    if not stats or not ok:
         return ''
     parts = []
-    elapsed = stats.get('elapsed')
-    if elapsed is not None:
-        parts.append(format_elapsed(elapsed))
-    if not ok:
-        return '  '.join(parts)
 
     old_size = stats.get('old_size')
     new_size = stats.get('new_size')
@@ -679,13 +662,25 @@ def format_done_stats(stats: dict | None, ok: bool) -> str:
         elif new_acodec:
             parts.append(f'-> {new_acodec}')
 
-    duration = stats.get('duration')
-    if duration is not None and elapsed and elapsed > 0:
-        speed = duration / elapsed
-        if math.isfinite(speed) and speed > 0:
-            parts.append(f'{speed:.2f}x')
-
     return '  '.join(parts)
+
+
+def format_done_line(path: str, number: int, total: int, ok: bool, stats: dict | None = None) -> str:
+    position_width = len(str(max(1, total)))
+    status = 'done' if ok else 'fail'
+    elapsed = stats.get('elapsed') if stats else None
+    duration = stats.get('duration') if stats else None
+    avg_speed = '--.---x'
+    if ok and duration is not None and elapsed and elapsed > 0:
+        avg_speed = encoding_speed(duration / elapsed)
+    elapsed_clock = clock(elapsed) if elapsed is not None else '--:--:--'
+    summary = format_done_stats(stats, ok)
+    suffix = f'  {summary}' if summary else ''
+    return (
+        f" {number:>{position_width}}/{total}  {status}  "
+        f"{avg_speed:>8}      {elapsed_clock:>8}  "
+        f"{terminal_text(path, 1000)}{suffix}"
+    )
 
 
 class StatusBoard:
@@ -754,12 +749,11 @@ class StatusBoard:
     def finish(self, path, ok, stats=None):
         with PRINT_LOCK:
             self.clear()
-            self.rows.pop(path, None)
+            row = self.rows.pop(path, None)
+            number = row['number'] if row is not None else self.done + self.failed + 1
             self.done += bool(ok)
             self.failed += not ok
-            summary = format_done_stats(stats, ok)
-            suffix = f'  {summary}' if summary else ''
-            print(f"{'done' if ok else 'failed'}: {terminal_text(path, 1000)}{suffix}", flush=True)
+            print(format_done_line(path, number, self.total, ok, stats=stats), flush=True)
             self.draw()
 
     def clear(self):
@@ -818,7 +812,7 @@ class StatusBoard:
 
 def process_path(path, number, total_paths=1, usable_cpus=None, controller=None):
     if BOARD is None:
-        return shrink(path, total_paths=total_paths, usable_cpus=usable_cpus, controller=controller)
+        return shrink(path, number=number, total_paths=total_paths, usable_cpus=usable_cpus, controller=controller)
     BOARD.start(path, number)
     ok = False
     stats = {}
@@ -831,6 +825,7 @@ def process_path(path, number, total_paths=1, usable_cpus=None, controller=None)
         BOARD.duration(path, duration)
         ok = shrink(
             path,
+            number=number,
             total_paths=total_paths,
             usable_cpus=usable_cpus,
             controller=controller,
@@ -1096,6 +1091,7 @@ def choose_x265_pools(cfg, path: str, total_paths: int, usable_cpus: int | None)
 
 def shrink(
     path: str,
+    number: int = 1,
     total_paths: int = 1,
     usable_cpus: int | None = None,
     controller=None,
@@ -1222,7 +1218,7 @@ def shrink(
         except FileNotFoundError:
             pass
         if BOARD is None:
-            say(f"done: {terminal_text(path, 1000)}  {format_done_stats(local_stats, True)}")
+            say(format_done_line(path, number, total_paths, True, local_stats))
         return True
 
     run_touch(path, temp)
@@ -1230,7 +1226,7 @@ def shrink(
     os.rename(path, f"{path}.processed")
     local_stats.setdefault('elapsed', time.monotonic() - started)
     if BOARD is None:
-        say(f"done: {terminal_text(path, 1000)}  {format_done_stats(local_stats, True)}")
+        say(format_done_line(path, number, total_paths, True, local_stats))
     return True
 
 

@@ -130,9 +130,6 @@ class BoardTests(unittest.TestCase):
             self.assertIsNone(pshrink.get_duration('a.mkv'))
 
     def test_done_stats_formatting(self):
-        self.assertEqual(pshrink.format_elapsed(9.44), '9.4s')
-        self.assertEqual(pshrink.format_elapsed(65.0), '1m05s')
-        self.assertEqual(pshrink.format_elapsed(3661.0), '1h01m01s')
         self.assertEqual(pshrink.format_bytes(500), '500B')
         self.assertEqual(pshrink.format_bytes(1536), '1.5K')
         self.assertEqual(pshrink.format_bytes(25 * 1024 ** 2), '25M')
@@ -156,7 +153,7 @@ class BoardTests(unittest.TestCase):
         }, True)
         self.assertEqual(
             summary,
-            '2m05s  2.0G -> 512M (-75%)  h264 -> hevc  2160p -> 1080p  aac -> opus  2.00x',
+            '2.0G -> 512M (-75%)  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
         kept = pshrink.format_done_stats({
@@ -168,31 +165,41 @@ class BoardTests(unittest.TestCase):
             'new_vcodec': 'hevc',
             'duration': 24.6,
         }, True)
-        self.assertEqual(kept, '12.3s  kept original (100M -> 110M (+10%))  2.00x')
+        self.assertEqual(kept, 'kept original (100M -> 110M (+10%))')
         self.assertNotIn('hevc -> hevc', kept)
 
-        failed = pshrink.format_done_stats({
-            'elapsed': 4.2,
-            'old_vcodec': 'h264',
-            'new_vcodec': 'hevc',
-        }, False)
-        self.assertEqual(failed, '4.2s')
+        self.assertEqual(pshrink.format_done_stats({'elapsed': 4.2, 'old_vcodec': 'h264'}, False), '')
 
-        board = pshrink.StatusBoard(False, 1)
+        # Done line keeps the same n/m column layout as active rows, with "done"/"fail" in place of nn%.
+        board = pshrink.StatusBoard(True, 10)
         board.start('movie.mkv', 1)
+        board.start('other.mkv', 10)
+        board.duration('other.mkv', 100)
+        board.progress('other.mkv', {'out_time_us': '50000000', 'speed': '1.5x'})
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             board.finish('movie.mkv', True, stats={
-                'elapsed': 10.0,
+                'elapsed': 125.0,
                 'old_size': 1000,
                 'new_size': 400,
                 'old_vcodec': 'vp9',
                 'new_vcodec': 'hevc',
-                'duration': 20.0,
+                'duration': 250.0,
             })
+        lines = output.getvalue().splitlines()
         self.assertEqual(
-            output.getvalue().strip(),
-            'done: movie.mkv  10.0s  1000B -> 400B (-60%)  vp9 -> hevc  2.00x',
+            lines[0],
+            '  1/10  done    2.000x      00:02:05  movie.mkv  1000B -> 400B (-60%)  vp9 -> hevc',
+        )
+        self.assertIn(' 10/10   50%    1.500x  ETA 00:00:34  other.mkv', lines[1])
+        self.assertEqual(lines[0].index('movie.mkv'), lines[1].index('other.mkv'))
+
+        fail_output = io.StringIO()
+        with contextlib.redirect_stdout(fail_output):
+            board.finish('other.mkv', False, stats={'elapsed': 4.0})
+        self.assertEqual(
+            fail_output.getvalue().splitlines()[-1],
+            ' 10/10  fail   --.---x      00:00:04  other.mkv',
         )
 
 
@@ -286,7 +293,7 @@ with open(sys.argv[-2], 'w') as f:
         self.assertRegex(output, rb'1/2 +25% +2\.000x +ETA 00:00:04 +a.mkv')
         self.assertIn(b'50%', output)
         self.assertIn(b'\033[1A\033[2K', output)
-        self.assertIn(b'done: a.mkv', output)
+        self.assertRegex(output, rb' 1/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv')
         commands = [json.loads(line) for line in (self.directory / 'commands.jsonl').read_text().splitlines()]
         self.assertEqual(len(commands), 2)
         self.assertTrue(all('-nostats' in cmd and '-nostdin' in cmd for cmd in commands))
@@ -311,7 +318,7 @@ with open(sys.argv[-2], 'w') as f:
         result = self.run_pipe('--status', TEST_FAIL='1')
         self.assertEqual(result.returncode, 1)
         self.assertIn(b'useful failure detail', result.stderr)
-        self.assertIn(b'failed: a.mkv', result.stdout)
+        self.assertRegex(result.stdout, rb' 1/1  fail +--\.---x +\d{2}:\d{2}:\d{2}  a\.mkv')
         self.assertNotIn(b'\033[', result.stdout)
 
     def test_dumb_terminal_and_scripts(self):
@@ -344,7 +351,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb'done: a\.mkv  \d+\.\d+s  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus  \d+\.\d+x',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
         # Kept original when output is larger than input.
@@ -353,13 +360,14 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb'done: b\.mkv  \d+\.\d+s  kept original \(4B -> 7B \(\+75%\)\)',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv  kept original \(4B -> 7B \(\+75%\)\)',
         )
 
-        # Pipe / --no-status mode also logs done stats.
+        # Pipe / --no-status mode also logs the same n/m done line and stats.
         (self.directory / 'c.mkv').write_text('input' * 100)
+        (self.directory / 'd.mkv').write_text('input' * 100)
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), '--auto', '--no-status', 'c.mkv'],
+            [sys.executable, str(SCRIPT), '--auto', '--no-status', 'c.mkv', 'd.mkv'],
             cwd=self.directory,
             env=self.env,
             capture_output=True,
@@ -368,7 +376,7 @@ print(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(
             result.stdout,
-            rb'done: c\.mkv  \d+\.\d+s  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus  \d+\.\d+x',
+            rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv  500B -> 7B \(-99%\)  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
 
