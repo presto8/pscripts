@@ -34,6 +34,9 @@ loader.exec_module(pshrink)
 class CliTests(unittest.TestCase):
     def test_parallel_variants(self):
         self.assertEqual(pshrink.parse_args(['a.mkv']).parallel, 'auto')
+        self.assertTrue(pshrink.parse_args(['a.mkv']).auto)
+        self.assertFalse(pshrink.parse_args(['--no-auto', 'a.mkv']).auto)
+        self.assertTrue(pshrink.parse_args(['--auto', 'a.mkv']).auto)
         self.assertFalse(pshrink.parse_args(['a.mkv']).debug)
         self.assertTrue(pshrink.parse_args(['--debug', 'a.mkv']).debug)
         self.assertEqual(pshrink.parse_args(['a.mkv', 'b.mkv']).parallel, 'auto')
@@ -440,7 +443,7 @@ with open(sys.argv[-2], 'w') as f:
         self.assertEqual(len(commands), 2)
         by_input = {cmd[cmd.index('-i') + 1]: cmd for cmd in commands}
         self.assertEqual(by_input['a.mkv'][by_input['a.mkv'].index('-x265-params') + 1], 'pools=4')
-        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=6')
+        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=4')
 
     def test_auto_parallel_engages_automatically_for_multiple_files(self):
         result = subprocess.run(
@@ -456,7 +459,7 @@ with open(sys.argv[-2], 'w') as f:
         self.assertEqual(len(commands), 2)
         by_input = {cmd[cmd.index('-i') + 1]: cmd for cmd in commands}
         self.assertEqual(by_input['a.mkv'][by_input['a.mkv'].index('-x265-params') + 1], 'pools=4')
-        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=6')
+        self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=4')
 
     def test_fixed_parallel_does_not_use_nice(self):
         result = subprocess.run(
