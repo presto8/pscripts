@@ -160,7 +160,7 @@ def _send_signal(process, sig) -> bool:
 
 
 class ActiveJobController:
-    """Track active ffmpeg subprocesses and pause/resume extras via SIGSTOP/SIGCONT."""
+    """Track active ffmpeg subprocesses and pause/resume them via SIGSTOP/SIGCONT."""
 
     def __init__(self, board=None, signal_fn=_send_signal):
         self.lock = threading.Lock()
@@ -194,7 +194,7 @@ class ActiveJobController:
     def pause_newest(self, reason: str) -> str | None:
         board = self.board
         with self.lock:
-            if len(self._running) <= 1:
+            if not self._running:
                 return None
             path = next(reversed(self._running))
             process = self._running.pop(path)
@@ -370,7 +370,7 @@ def run_adaptive(
     telemetry: AutoTelemetry | None = None,
     controller: ActiveJobController | None = None,
 ) -> int:
-    """Launch jobs incrementally and pause/resume extras when system load spikes."""
+    """Launch jobs incrementally and pause/resume running jobs when system load spikes."""
     pending = deque(enumerate(paths, 1))
     futures = {}
     failures = 0
@@ -398,15 +398,6 @@ def run_adaptive(
                 now = clock_fn()
                 running_cnt, paused_cnt = controller.counts() if controller is not None else (len(futures), 0)
 
-                if paused_cnt > 0 and len(futures) - paused_cnt == 0:
-                    controller.resume_oldest()
-                    last_action = now
-                    sample_time = None
-                    sample_cpu = None
-                    overload_since = None
-                    sync_telemetry(None)
-                    continue
-
                 if pending and not futures:
                     number, path = pending.popleft()
                     futures[pool.submit(worker_fn, path, number)] = path
@@ -419,7 +410,7 @@ def run_adaptive(
 
                 need_launch = paused_cnt == 0 and bool(pending) and len(futures) < max_workers
                 need_resume = paused_cnt > 0
-                need_pause_watch = controller is not None and running_cnt > 1
+                need_pause_watch = controller is not None and running_cnt > 0
 
                 timeout = None
                 if need_launch or need_resume or need_pause_watch:
