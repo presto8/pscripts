@@ -671,7 +671,7 @@ def format_encode_plan(streams, cfg) -> str:
     parts = []
     video = next((s for s in streams or [] if s.get('codec_type') == 'video'), None)
     if video is not None:
-        source = ' '.join(filter(None, (video.get('codec_name'), format_bitrate(video.get('bit_rate')))))
+        source = video.get('codec_name')
         if source:
             parts.append(f'{source} -> x265')
         try:
@@ -684,7 +684,7 @@ def format_encode_plan(streams, cfg) -> str:
 
     audio = next((s for s in streams or [] if s.get('codec_type') == 'audio'), None)
     if cfg.get('opus') and audio is not None:
-        source = ' '.join(filter(None, (audio.get('codec_name'), format_bitrate(audio.get('bit_rate')))))
+        source = audio.get('codec_name')
         parts.append(f'{source} -> opus' if source else '-> opus')
 
     return ', '.join(parts)
