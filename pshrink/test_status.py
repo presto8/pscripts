@@ -136,16 +136,19 @@ class BoardTests(unittest.TestCase):
         ]
         self.assertEqual(
             pshrink.format_encode_plan(streams, {'vertical': 1080, 'opus': True}),
-            'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus',
+            'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus (~96k)',
         )
         self.assertEqual(
             pshrink.format_encode_plan(streams, {'vertical': 0, 'opus': False}),
             'h264 8192k -> x265',
         )
         self.assertEqual(pshrink.format_encode_plan([], {'vertical': 0, 'opus': True}), '')
+        self.assertEqual(pshrink.opus_default_bitrate({'channels': 1}), 64000)
+        self.assertEqual(pshrink.opus_default_bitrate({'channels': 2}), 96000)
+        self.assertEqual(pshrink.opus_default_bitrate({'channels': 6}), 320000)
 
     def test_board_prints_plan_on_the_right(self):
-        plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'
+        plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus (~96k)'
         board = pshrink.StatusBoard(True, 1)
         board.start('movie.mkv', 1)
         board.duration('movie.mkv', 100)
@@ -158,7 +161,7 @@ class BoardTests(unittest.TestCase):
         with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
             with contextlib.redirect_stdout(output):
                 board.draw()
-        self.assertNotIn('~', output.getvalue())
+        self.assertNotIn('x265 (~', output.getvalue())
 
         # 3.75 MB written over 25 s of media -> 1200 kbit/s.
         board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x',
