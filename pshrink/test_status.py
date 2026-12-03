@@ -188,6 +188,32 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(line.endswith('movie.mkv'))
         self.assertNotIn('h264', line)
 
+    def test_board_aligns_live_bitrate_columns_across_rows(self):
+        board = pshrink.StatusBoard(True, 2)
+        rows = [
+            ('short.mkv', 3_160_000, 507_000),
+            ('long-name.mkv', 30_990_000, 1_226_000),
+        ]
+        for number, (path, original, estimate) in enumerate(rows, 1):
+            board.start(path, number)
+            board.duration(path, 100)
+            board.set_plan(path, 'h264 -> x265', original)
+            board.rows[path]['bitrate_est'] = estimate
+
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((180, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+
+        lines = output.getvalue().splitlines()
+        old_fields = [line.index(value) + len(value) - 1
+                      for line, value in zip(lines, ('3160k', '30990k'))]
+        new_fields = [line.rindex('k') for line in lines]
+        self.assertEqual(old_fields[0], old_fields[1])
+        self.assertEqual(new_fields[0], new_fields[1])
+        self.assertTrue(lines[0].endswith(' 3160k ->  507k'))
+        self.assertTrue(lines[1].endswith('30990k -> 1226k'))
+
     def test_done_stats_formatting(self):
         self.assertEqual(pshrink.format_bytes(500), '500B')
         self.assertEqual(pshrink.format_bytes(1536), '1.5K')
