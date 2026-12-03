@@ -179,7 +179,8 @@ class TelemetryRowTests(unittest.TestCase):
 
         telemetry.update_scheduler(active=1, pending=2, last_launch=16.0, paused=1, paused_reason='cpu')
         paused_line = telemetry.format_line()
-        self.assertIn('adaptive (1p)', paused_line)
+        self.assertIn('adaptive', paused_line)
+        self.assertNotIn('(1p)', paused_line)
         self.assertTrue(paused_line.endswith('paused: cpu'))
 
     def test_status_board_renders_paused_row_and_freezes_eta(self):
