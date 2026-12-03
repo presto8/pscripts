@@ -169,7 +169,7 @@ class BoardTests(unittest.TestCase):
             'new_vcodec': 'hevc',
             'duration': 24.6,
         }, True)
-        self.assertEqual(kept, ' +10%  100M -> 110M  kept original')
+        self.assertEqual(kept, ' +10%  100M -> 110M  not smaller, kept original')
         self.assertNotIn('hevc -> hevc', kept)
 
         self.assertEqual(pshrink.format_done_stats({'elapsed': 4.2, 'old_vcodec': 'h264'}, False), '')
@@ -365,7 +365,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv   \+75%  4B -> 7B  kept original',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv   \+75%  4B -> 7B  not smaller, kept original',
         )
 
         # Pipe / --no-status mode also logs the same n/m done line and stats.
@@ -412,7 +412,7 @@ with open(sys.argv[-2], 'w') as f:
         (self.directory / 'c.mkv').write_text('tiny')
         code, output = self.run_tty(['c.mkv'])
         self.assertEqual(code, 0, output)
-        self.assertIn(b'kept original', output)
+        self.assertIn(b'not smaller, kept original', output)
         self.assertFalse((self.directory / '0,log,c.mkv.log').exists())
         self.assertEqual((self.directory / 'logs' / 'c.mkv.log').read_text(), 'ffmpeg log output\n')
 
