@@ -666,30 +666,6 @@ def format_bitrate(value) -> str | None:
     return f'{round(bits / 1000)}k'
 
 
-# libopus's default bitrate is 64k per stream plus 32k per coupled stream.
-OPUS_CHANNEL_LAYOUTS = {
-    1: (1, 0),
-    2: (1, 1),
-    3: (2, 1),
-    4: (2, 2),
-    5: (3, 2),
-    6: (4, 2),
-    7: (4, 3),
-    8: (5, 3),
-}
-
-
-def opus_default_bitrate(audio: dict) -> int | None:
-    try:
-        channels = int(audio.get('channels') or 2)
-    except (TypeError, ValueError):
-        channels = 2
-    streams, coupled = OPUS_CHANNEL_LAYOUTS.get(
-        channels, ((channels + 1) // 2, channels // 2))
-    bitrate = 64000 * streams + 32000 * coupled
-    return bitrate if bitrate > 0 else None
-
-
 def format_encode_plan(streams, cfg) -> str:
     """Describe what will change, for display beside a running job."""
     parts = []
@@ -709,21 +685,26 @@ def format_encode_plan(streams, cfg) -> str:
     audio = next((s for s in streams or [] if s.get('codec_type') == 'audio'), None)
     if cfg.get('opus') and audio is not None:
         source = ' '.join(filter(None, (audio.get('codec_name'), format_bitrate(audio.get('bit_rate')))))
-        target = 'opus'
-        if bitrate := opus_default_bitrate(audio):
-            target += f' (~{format_bitrate(bitrate)})'
-        parts.append(f'{source} -> {target}' if source else f'-> {target}')
+        parts.append(f'{source} -> opus' if source else '-> opus')
 
     return ', '.join(parts)
 
 
-def with_bitrate_estimate(plan: str, estimate: str | None) -> str:
-    """Show a live output-bitrate estimate right after the x265 target."""
-    marker = ' -> x265'
-    if not plan or not estimate or marker not in plan:
-        return plan
-    end = plan.index(marker) + len(marker)
-    return f'{plan[:end]} ({estimate}){plan[end:]}'
+def get_total_bitrate(info, streams) -> int | None:
+    """Input container bitrate, falling back to the sum of stream bitrates."""
+    try:
+        bitrate = int(info.get('format', {}).get('bit_rate'))
+    except (AttributeError, TypeError, ValueError):
+        bitrate = 0
+    if bitrate > 0:
+        return bitrate
+    total = 0
+    for stream in streams or []:
+        try:
+            total += int(stream.get('bit_rate'))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return total or None
 
 
 def format_bytes(size: int) -> str:
@@ -844,13 +825,14 @@ class StatusBoard:
         with PRINT_LOCK:
             self.rows[path] = {'number': number, 'duration': None, 'seconds': 0,
                                'speed': '?', 'state': 'probing', 'paused': False,
-                               'plan': ''}
+                               'plan': '', 'original_bitrate': None}
 
-    def set_plan(self, path, plan: str):
+    def set_plan(self, path, plan: str, original_bitrate: int | None = None):
         with PRINT_LOCK:
             row = self.rows.get(path)
             if row is not None:
                 row['plan'] = plan
+                row['original_bitrate'] = original_bitrate
 
     def set_paused(self, path, paused: bool):
         with PRINT_LOCK:
@@ -941,9 +923,12 @@ class StatusBoard:
             available = max(0, columns - len(prefix) - 1)
             plan = row.get('plan', '')
             if (estimate := row.get('bitrate_est')):
-                bitrate = format_bitrate(estimate)
-                if bitrate:
-                    plan = with_bitrate_estimate(plan, f'~{bitrate}')
+                new_bitrate = format_bitrate(estimate)
+                if new_bitrate:
+                    aggregate = f'~{new_bitrate}'
+                    if old_bitrate := format_bitrate(row.get('original_bitrate')):
+                        aggregate = f'{old_bitrate} -> {aggregate}'
+                    plan = f'{plan}  {aggregate}' if plan else aggregate
             plan = terminal_text(plan, available)
             if plan and available >= len(plan) + 14:
                 name_width = available - len(plan) - 2
@@ -980,12 +965,13 @@ def process_path(path, number, total_paths=1, usable_cpus=None, controller=None)
             stats['duration'] = duration
         BOARD.duration(path, duration)
         streams = info.get('streams', []) if isinstance(info, dict) else []
+        original_bitrate = get_total_bitrate(info, streams)
         try:
             cfg = options_for(path, streams=streams)
             plan = format_encode_plan(cfg['streams'], cfg)
         except (KeyError, TypeError, ValueError):
             plan = ''
-        BOARD.set_plan(path, plan)
+        BOARD.set_plan(path, plan, original_bitrate)
         ok = shrink(
             path,
             number=number,
