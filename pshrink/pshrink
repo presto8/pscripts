@@ -902,6 +902,15 @@ class StatusBoard:
         estimates = {path: remaining_time(row) for path, row in rows}
         time_width = max([8] + [len(clock(value)) for value in estimates.values() if value is not None])
         speed_width = max([8] + [len('paused' if row.get('paused') else encoding_speed(row['speed'])) for _, row in rows])
+        bitrate_fields = {}
+        for path, row in rows:
+            estimate = row.get('bitrate_est')
+            new_bitrate = format_bitrate(estimate) if estimate else None
+            if new_bitrate:
+                old_bitrate = format_bitrate(row.get('original_bitrate')) or ''
+                bitrate_fields[path] = (old_bitrate, new_bitrate)
+        old_bitrate_width = max((len(old) for old, _ in bitrate_fields.values()), default=0)
+        new_bitrate_width = max((len(new) for _, new in bitrate_fields.values()), default=0)
         # Drop ETA first on narrow terminals, leaving room for the filename.
         prefix_width = (1 + position_width * 2 + 1 + 2 + 4 + 2
                         + speed_width + 2 + 4 + time_width + 2)
@@ -922,13 +931,13 @@ class StatusBoard:
                       f"{speed_text:>{speed_width}}  {eta}")
             available = max(0, columns - len(prefix) - 1)
             plan = row.get('plan', '')
-            if (estimate := row.get('bitrate_est')):
-                new_bitrate = format_bitrate(estimate)
-                if new_bitrate:
-                    aggregate = new_bitrate
-                    if old_bitrate := format_bitrate(row.get('original_bitrate')):
-                        aggregate = f'{old_bitrate} -> {aggregate}'
-                    plan = f'{plan}  {aggregate}' if plan else aggregate
+            if path in bitrate_fields:
+                old_bitrate, new_bitrate = bitrate_fields[path]
+                if old_bitrate:
+                    aggregate = f'{old_bitrate:>{old_bitrate_width}} -> {new_bitrate:>{new_bitrate_width}}'
+                else:
+                    aggregate = f'{new_bitrate:>{new_bitrate_width}}'
+                plan = f'{plan}  {aggregate}' if plan else aggregate
             plan = terminal_text(plan, available)
             if plan and available >= len(plan) + 14:
                 name_width = available - len(plan) - 2
