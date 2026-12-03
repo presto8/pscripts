@@ -352,7 +352,7 @@ class AutoTelemetry:
                 status = 'checking'
 
             return (
-                f' auto {self.active}/{self.max_workers}{paused_str}'
+                f' adaptive{paused_str}'
                 f'  cpu {cpu_str}/{cpu_lim}'
                 f'  psi {psi_str}/{psi_lim}'
                 f'  mem {mem_str}/{mem_lim}'

@@ -312,7 +312,7 @@ with open(sys.argv[-2], 'w') as f:
         code, output = self.run_tty(['a.mkv'])
         self.assertEqual(code, 0, output)
         self.assertRegex(output, rb'1/1 [^\n]*a.mkv')
-        self.assertRegex(output, rb'auto 1/1')
+        self.assertRegex(output, rb'adaptive')
         self.assertNotIn(b'FFPB_FALLBACK', output)
 
     def test_forced_pipe_status_and_failure(self):
