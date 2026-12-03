@@ -407,6 +407,15 @@ with open(sys.argv[-2], 'w') as f:
         self.assertTrue((self.directory / '0,log,b.mkv.log').exists())
         self.assertFalse((self.directory / 'logs' / 'b.mkv.log').exists())
 
+        # A successful encode that produced a larger file is abandoned, but its
+        # report is still kept in logs/.
+        (self.directory / 'c.mkv').write_text('tiny')
+        code, output = self.run_tty(['c.mkv'])
+        self.assertEqual(code, 0, output)
+        self.assertIn(b'kept original', output)
+        self.assertFalse((self.directory / '0,log,c.mkv.log').exists())
+        self.assertEqual((self.directory / 'logs' / 'c.mkv.log').read_text(), 'ffmpeg log output\n')
+
 
 if __name__ == '__main__':
     unittest.main()
