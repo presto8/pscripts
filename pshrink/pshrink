@@ -925,7 +925,7 @@ class StatusBoard:
             if (estimate := row.get('bitrate_est')):
                 new_bitrate = format_bitrate(estimate)
                 if new_bitrate:
-                    aggregate = f'~{new_bitrate}'
+                    aggregate = new_bitrate
                     if old_bitrate := format_bitrate(row.get('original_bitrate')):
                         aggregate = f'{old_bitrate} -> {aggregate}'
                     plan = f'{plan}  {aggregate}' if plan else aggregate

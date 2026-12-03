@@ -164,7 +164,7 @@ class BoardTests(unittest.TestCase):
         with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
             with contextlib.redirect_stdout(output):
                 board.draw()
-        self.assertNotIn('8319k -> ~', output.getvalue())
+        self.assertNotIn('8319k -> ', output.getvalue())
 
         # 3.75 MB written over 25 s of media -> 1200 kbit/s.
         board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x',
@@ -174,7 +174,7 @@ class BoardTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 board.draw()
         line = output.getvalue().rstrip('\n')
-        expected_plan = plan + '  8319k -> ~1200k'
+        expected_plan = plan + '  8319k -> 1200k'
         self.assertEqual(len(line), 139)
         self.assertTrue(line.endswith(expected_plan))
         self.assertIn('movie.mkv', line)
