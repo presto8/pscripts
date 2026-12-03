@@ -514,8 +514,8 @@ with open(sys.argv[-2], 'w') as f:
 class PauseResumeTests(unittest.TestCase):
     def test_hysteresis_thresholds(self):
         gib = 1024 ** 3
-        self.assertIsNone(pshrink.overload_reason(0.89, 14.9, 2 * gib))
-        self.assertEqual(pshrink.overload_reason(0.90, 0.0, 10 * gib), 'cpu')
+        self.assertIsNone(pshrink.overload_reason(0.79, 14.9, 2 * gib))
+        self.assertEqual(pshrink.overload_reason(0.80, 0.0, 10 * gib), 'cpu')
         self.assertEqual(pshrink.overload_reason(0.50, 15.0, 10 * gib), 'psi')
         self.assertEqual(pshrink.overload_reason(0.50, 0.0, 2 * gib - 1), 'mem')
 
