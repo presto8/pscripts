@@ -158,12 +158,13 @@ def outer_dir_check(parsed: ParsedPath):
     """If path contains a single directory, move all files in that directory up
     a level and then remove the single directory."""
     if parsed.extractedpath is None:
-        raise
-    contents = os.listdir(parsed.extractedpath)
-    if len(contents) == 1:
-        candidate = os.path.join(parsed.basedir, contents[0])
+        raise RuntimeError("archive has not been extracted")
+    with os.scandir(parsed.extractedpath) as entries:
+        contents = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+    if len(contents) == 1 and contents[0][1]:
+        candidate = os.path.join(parsed.basedir, contents[0][0])
         if not os.path.exists(candidate):
-            os.rename(os.path.join(parsed.extractedpath, contents[0]), candidate)
+            os.rename(os.path.join(parsed.extractedpath, contents[0][0]), candidate)
             os.rmdir(parsed.extractedpath)
             parsed.extractedpath = candidate
 
