@@ -148,9 +148,11 @@ class DriveAnalysis(NamedTuple):
     @property
     def display(self) -> dict:
         info_fields = "name model serial partitions labels fstypes".split()
-        result = {name: f"{val}" for name, val in self.info._asdict().items() if name in info_fields}
+        result = {name: " ".join(val) if isinstance(val, list) else str(val)
+                  for name, val in self.info._asdict().items() if name in info_fields}
         analysis_fields = "years tb alerts flag status".split()
-        result.update({name: f"{val}" for name, val in self._asdict().items() if name in analysis_fields})
+        result.update({name: " ".join(val) if isinstance(val, list) else str(val)
+                       for name, val in self._asdict().items() if name in analysis_fields})
         return result
 
     def match(self, *args):
@@ -188,19 +190,19 @@ def do_self_tests(analyses: list[DriveAnalysis]):
                 keepalive_started = True
 
 
-def format_status(d: DriveInfo, alerts: str) -> str:
+def format_status(d: DriveInfo, alerts: list[str]) -> str:
     if alerts:
-        if "pending-sectors" in alerts:
+        if any("pending-sectors" in alert for alert in alerts):
             return "FAILING"
         return "DEGRADED"
     return "ok"
 
 
-def format_alert(d: DriveInfo) -> str:
+def format_alert(d: DriveInfo) -> list[str]:
     def overdue(earlier, max_hours):
         return (d.hours - earlier) > max_hours
 
-    alerts = d.failing_smart_attributes
+    alerts = list(d.failing_smart_attributes)
 
     if d.selftest:
         st = d.selftest.log
@@ -231,7 +233,7 @@ def format_alert(d: DriveInfo) -> str:
             if zpool_needs_check(label):
                 alerts += ["check-zpool"]
 
-    return " ".join(alerts)
+    return alerts
 
 
 zpool_cache = {}
