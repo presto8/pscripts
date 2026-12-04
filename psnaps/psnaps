@@ -14,10 +14,8 @@ import sys
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('datasets', nargs='+', help='names of datasets to process')
-    parser.add_argument('--rm', default=False, action='store_true',
-                        help='remove one snapshot from each processed dataset')
-    parser.add_argument('--first', '-1', default=False, action='store_true',
-                        help='process only the first dataset after recursive expansion')
+    parser.add_argument('--rm', default=False, action='store_true', help='remove first dataset')
+    parser.add_argument('--first', '-1', default=False, action='store_true', help='first dataset only')
     parser.add_argument('--verbose', "-v", default=False, action='store_true', help='show details')
     return parser.parse_args()
 
