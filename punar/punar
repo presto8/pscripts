@@ -165,7 +165,7 @@ def cull(parsed: ParsedPath):
         head, tail = os.path.split(path.path)
         parents = head.split('/')
 
-        if tail in "desktop.ini Thumbs.db .DS_Store":
+        if tail in {"desktop.ini", "Thumbs.db", ".DS_Store"}:
             pass
         elif '__MACOSX' in parents:
             pass
