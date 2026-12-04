@@ -707,6 +707,12 @@ def get_total_bitrate(info, streams) -> int | None:
     return total or None
 
 
+def scale_filter(vertical: int) -> str:
+    """Scale without upscaling and keep both output dimensions chroma-safe."""
+    return (f"scale=w=-2:h={vertical}:force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2")
+
+
 def format_bytes(size: int) -> str:
     if size < 1024:
         return f'{size}B'
@@ -1307,8 +1313,8 @@ def shrink(
     slugs = []
 
     if cfg['vertical']:
-        # ensure resolution is a multiple of 16 for optimal codec efficiency
-        opts += ["-vf", f"scale=h={cfg['vertical']}:force_original_aspect_ratio=decrease:force_divisible_by=16"]
+        # yuv420p10le requires even dimensions; ensure this for every mapped video stream.
+        opts += ["-vf", scale_filter(cfg['vertical'])]
         slugs.append(f"{cfg['vertical']}p")
 
     opts += [
