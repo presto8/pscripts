@@ -190,7 +190,7 @@ def do_self_tests(analyses: list[DriveAnalysis]):
 
 def format_status(d: DriveInfo, alerts: list[str]) -> str:
     if alerts:
-        if any("pending-sectors" in alert for alert in alerts):
+        if any("pending-sectors" in alert or alert == "smart-status-failed" for alert in alerts):
             return "FAILING"
         return "DEGRADED"
     return "ok"
@@ -292,6 +292,12 @@ def get_failing_smart_attributes(j) -> list[str]:
         return []
 
     result: list[str] = []
+    smart_status = j.get("smart_status") or {}
+    smartctl = j.get("smartctl") or {}
+    exit_status = smartctl.get("exit_status") or 0
+    if smart_status.get("passed") is False or exit_status & 0x18:
+        result.append("smart-status-failed")
+
     for attr in table:
         if attr['id'] == 197:  # current pending sector - any number is bad
             raw = attr['raw']['value']
