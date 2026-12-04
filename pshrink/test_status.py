@@ -149,6 +149,14 @@ class BoardTests(unittest.TestCase):
         )
         self.assertEqual(pshrink.get_total_bitrate({}, streams), 8319000)
         self.assertIsNone(pshrink.get_total_bitrate(None, []))
+        self.assertEqual(
+            pshrink.x265_video_filter(1080),
+            'scale=w=-2:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2',
+        )
+        self.assertEqual(
+            pshrink.x265_video_filter(0),
+            'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+        )
 
     def test_board_prints_plan_on_the_right(self):
         plan = 'h264 8192k -> x265, 2160p -> 1080p, aac 127k -> opus'

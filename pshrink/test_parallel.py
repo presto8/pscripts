@@ -444,6 +444,11 @@ with open(sys.argv[-2], 'w') as f:
         by_input = {cmd[cmd.index('-i') + 1]: cmd for cmd in commands}
         self.assertEqual(by_input['a.mkv'][by_input['a.mkv'].index('-x265-params') + 1], 'pools=4')
         self.assertEqual(by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-x265-params') + 1], 'pools=4')
+        self.assertEqual(
+            by_input['a.mkv'][by_input['a.mkv'].index('-vf') + 1],
+            'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+        )
+        self.assertIn('force_divisible_by=2', by_input['c_4k.mkv'][by_input['c_4k.mkv'].index('-vf') + 1])
 
     def test_auto_parallel_engages_automatically_for_multiple_files(self):
         result = subprocess.run(
