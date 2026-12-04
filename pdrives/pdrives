@@ -50,7 +50,8 @@ def main():
     if ARGS.routine:
         do_routine_tasks(analyses)
     if ARGS.test:
-        do_self_tests(analyses)
+        if not ARGS.routine:
+            do_self_tests(analyses)
     elif ARGS.badblocks:
         for analysis in analyses:
             run_badblocks(analysis)
