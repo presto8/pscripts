@@ -707,10 +707,14 @@ def get_total_bitrate(info, streams) -> int | None:
     return total or None
 
 
-def scale_filter(vertical: int) -> str:
-    """Scale without upscaling and keep both output dimensions chroma-safe."""
-    return (f"scale=w=-2:h={vertical}:force_original_aspect_ratio=decrease:"
-            "force_divisible_by=2")
+def x265_video_filter(vertical: int) -> str:
+    """Scale to a target height or pad odd dimensions for yuv420 x265 input."""
+    if vertical:
+        return (f"scale=w=-2:h={vertical}:force_original_aspect_ratio=decrease:"
+                "force_divisible_by=2")
+    # Auto mode may leave sub-1080p sources unscaled; pad rather than resize
+    # odd-sized frames so every mapped video stream is valid for yuv420.
+    return "pad=ceil(iw/2)*2:ceil(ih/2)*2"
 
 
 def format_bytes(size: int) -> str:
@@ -1312,9 +1316,9 @@ def shrink(
     opts = ["-i", path]
     slugs = []
 
+    # This applies to every mapped video stream. yuv420p10le requires even dimensions.
+    opts += ["-vf", x265_video_filter(cfg['vertical'])]
     if cfg['vertical']:
-        # yuv420p10le requires even dimensions; ensure this for every mapped video stream.
-        opts += ["-vf", scale_filter(cfg['vertical'])]
         slugs.append(f"{cfg['vertical']}p")
 
     opts += [
