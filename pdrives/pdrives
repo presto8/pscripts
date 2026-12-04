@@ -106,6 +106,9 @@ class AtaSelfTest(NamedTuple):
 
 class NvmHealth(NamedTuple):
     available_spare: int
+    critical_warning: int = 0
+    media_errors: int = 0
+    percentage_used: int | None = None
 
 
 class DriveInfo(NamedTuple):
@@ -225,6 +228,12 @@ def format_alert(d: DriveInfo) -> list[str]:
     if d.nvmhealth:
         if d.nvmhealth.available_spare < 100:
             alerts += [f"available-spare-{d.nvmhealth.available_spare}%"]
+        if d.nvmhealth.critical_warning:
+            alerts += [f"nvme-critical-warning-{d.nvmhealth.critical_warning}"]
+        if d.nvmhealth.media_errors > 0:
+            alerts += [f"nvme-media-errors-{d.nvmhealth.media_errors}"]
+        if d.nvmhealth.percentage_used is not None and d.nvmhealth.percentage_used >= 100:
+            alerts += [f"nvme-percentage-used-{d.nvmhealth.percentage_used}%"]
 
     if d.badblocks_running is not None:
         alerts += [f"badblocks-running{d.badblocks_running}"]
@@ -450,6 +459,9 @@ def get_nvmhealth(j) -> NvmHealth | None:
 
     result = {}
     result['available_spare'] = nh['available_spare']
+    result['critical_warning'] = nh.get('critical_warning', 0)
+    result['media_errors'] = nh.get('media_errors', 0)
+    result['percentage_used'] = nh.get('percentage_used')
 
     return NvmHealth(**result)
 
