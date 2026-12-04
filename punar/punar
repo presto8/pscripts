@@ -26,13 +26,18 @@ def parse_args():
 
 
 def main():
+    failed = False
     for path in ARGS.archives:
         result = extract_archive(path)
+        if result is None:
+            failed = True
+            continue
         print(f"{path} -> {result.finaldir} [{result.filecount} files]")
         if ARGS.rm:
             os.unlink(path)
             print(f"removed {path}")
         print(f'cd "{result.finaldir}"')
+    return int(failed)
 
 
 @dataclass
@@ -177,11 +182,11 @@ def cull(parsed: ParsedPath):
         parsed.culled_count += 1
 
 
-def extract_archive(path) -> ExtractArchiveResult:
+def extract_archive(path) -> ExtractArchiveResult | None:
     parsed = parse_path(path)
     if parsed is None:
-        print(f"encountered an error while extracting: {path}, skipping")
-        raise Exception("TODO: figure out return failure here.")
+        print(f"unsupported archive: {path}, skipping", file=sys.stderr)
+        return None
 
     extract_to_temp(parsed)
     outer_dir_check(parsed)
@@ -199,7 +204,7 @@ class Fail(Exception):
 if __name__ == '__main__':
     try:
         ARGS = parse_args()
-        main()
+        sys.exit(main())
     except Fail as f:
         print(*f.args, file=sys.stderr)
         sys.exit(1)
