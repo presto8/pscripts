@@ -173,18 +173,28 @@ def get_file_count(path):
     return len(list(scantree(path)))
 
 
+def cull_macosx_dirs(root) -> int:
+    culled = 0
+    for dirpath, dirnames, _ in os.walk(root):
+        for name in [d for d in dirnames if d == "__MACOSX"]:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                os.unlink(path)
+                culled += 1
+            else:
+                culled += get_file_count(path)
+                shutil.rmtree(path)
+            print(f"culled: {path}")
+        dirnames[:] = [d for d in dirnames if d != "__MACOSX"]
+    return culled
+
+
 def cull(parsed: ParsedPath):
     if ARGS.cull is False:
         return
+    parsed.culled_count += cull_macosx_dirs(parsed.extractedpath)
     for path in scantree(parsed.extractedpath):
-        head, tail = os.path.split(path.path)
-        parents = head.split('/')
-
-        if tail in {"desktop.ini", "Thumbs.db", ".DS_Store"}:
-            pass
-        elif '__MACOSX' in parents:
-            pass
-        else:
+        if path.name not in {"desktop.ini", "Thumbs.db", ".DS_Store"}:
             continue
 
         print(f"culled: {path.path}")
@@ -199,8 +209,8 @@ def extract_archive(path) -> ExtractArchiveResult | None:
         return None
 
     extract_to_temp(parsed)
-    outer_dir_check(parsed)
     cull(parsed)
+    outer_dir_check(parsed)
 
     finaldir = os.path.basename(parsed.extractedpath)
     filecount = get_file_count(parsed.extractedpath)
