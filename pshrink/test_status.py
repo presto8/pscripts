@@ -165,14 +165,23 @@ class BoardTests(unittest.TestCase):
         board.duration('movie.mkv', 100)
         board.set_plan('movie.mkv', plan, 8319000)
 
-        # Too early for a stable output-bitrate estimate.
+        # A zero-time progress report cannot produce a bitrate estimate.
+        board.progress('movie.mkv', {'out_time_us': '0', 'speed': '2.0x',
+                                     'total_size': '100000'})
+        output = io.StringIO()
+        with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
+            with contextlib.redirect_stdout(output):
+                board.draw()
+        self.assertNotIn('8319k -> ', output.getvalue())
+
+        # Show an estimate on the first report with positive media time.
         board.progress('movie.mkv', {'out_time_us': '4000000', 'speed': '2.0x',
                                      'total_size': '600000'})
         output = io.StringIO()
         with patch.object(pshrink.shutil, 'get_terminal_size', return_value=os.terminal_size((140, 8))):
             with contextlib.redirect_stdout(output):
                 board.draw()
-        self.assertNotIn('8319k -> ', output.getvalue())
+        self.assertTrue(output.getvalue().rstrip('\n').endswith(plan + '  8319k -> 1200k'))
 
         # 3.75 MB written over 25 s of media -> 1200 kbit/s.
         board.progress('movie.mkv', {'out_time_us': '25000000', 'speed': '2.0x',
