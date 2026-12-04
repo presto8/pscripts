@@ -95,7 +95,7 @@ def get_extractor(path) -> Extractor | None:
 
 def parse_path(path) -> Optional[ParsedPath]:
     extensions = {
-        ".zip": "7z x",
+        ".zip": "7z x -y",
         ".tar": "tar xf",
         ".tar.bz2": "tar xf",
         ".tar.gz": "tar xf",
@@ -108,7 +108,7 @@ def parse_path(path) -> Optional[ParsedPath]:
     }
 
     filetypes = {
-        b"Zip archive data": "unzip",
+        b"Zip archive data": "unzip -o",
     }
 
     for ext, cmd in extensions.items():
@@ -136,7 +136,12 @@ def extract_to_temp(parsed: ParsedPath):
     assert not os.path.exists(extract_dir)
     os.makedirs(extract_dir)
     with cwd(extract_dir):
-        subprocess.check_output(parsed.extract_command.split() + [parsed.abspath])
+        subprocess.run(
+            parsed.extract_command.split() + [parsed.abspath],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
     parsed.extractedpath = extract_dir
 
 
