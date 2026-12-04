@@ -20,7 +20,7 @@ class NvmeAlertTests(unittest.TestCase):
             badblocks_running=None, fstypes="", labels="",
         )
 
-        self.assertEqual(pdrives.format_alert(drive), "available-spare-92%")
+        self.assertEqual(pdrives.format_alert(drive), ["available-spare-92%"])
 
 
 if __name__ == "__main__":

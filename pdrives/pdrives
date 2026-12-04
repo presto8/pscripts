@@ -467,7 +467,7 @@ BADBLOCKS_LOG_TEMPLATE = "/tmp/pdrives-badblocks-{}"
 
 
 def run_badblocks(analysis):
-    if analysis.info.badblocks_running:
+    if analysis.info.badblocks_running is not None:
         analysis.print("badblocks already running")
         return
     logfp = open(BADBLOCKS_LOG_TEMPLATE.format(analysis.info.name), "w")
@@ -477,8 +477,12 @@ def run_badblocks(analysis):
 
 
 def badblocks_running(name) -> str | None:
-    result = subprocess.run(["pgrep", "-a", "-f", f"badblocks.*{name}"], capture_output=True)
+    result = subprocess.run(["pgrep", "-a", "-f", "badblocks"], capture_output=True, text=True)
     if result.returncode != 0:
+        return None
+    device_path = f"/dev/{name}"
+    if not any(re.search(rf"(?:^|\s){re.escape(device_path)}(?:\s|$)", line)
+               for line in result.stdout.splitlines()):
         return None
 
     try:
@@ -488,7 +492,7 @@ def badblocks_running(name) -> str | None:
         return ""
 
     matches = re.findall(r'([\d\.]+%)', status)
-    return "-" + matches[-1]
+    return "-" + matches[-1] if matches else ""
 
 
 def run_lsblk(*args):
