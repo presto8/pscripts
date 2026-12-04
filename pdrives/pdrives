@@ -405,23 +405,25 @@ def parse_selftest_log(j) -> SelftestLog | None:
             return x + 65536
         return x
 
-    short = [0, False]
-    long = [0, False]
+    short = None
+    long = None
 
     for x in table:
-        dest = short if x['type']['value'] == 1 else long
-        if dest[0] == 0:
-            try:
-                dest[0] = x['lifetime_hours']
-                dest[1] = x['status']['passed']
-            except KeyError:
-                pass
+        test_type = x['type']['value']
+        if test_type == 1 and short is None:
+            short = x
+        elif test_type == 2 and long is None:
+            long = x
 
-    try:
-        return SelftestLog(short_last_hours=hours(short[0]), short_last_passed=short[1],
-                           long_last_hours=hours(long[0]), long_last_passed=long[1])
-    except IndexError:
-        return None
+    def test_result(entry):
+        if entry is None:
+            return 0, False
+        return entry['lifetime_hours'], entry['status']['passed']
+
+    short_hours, short_passed = test_result(short)
+    long_hours, long_passed = test_result(long)
+    return SelftestLog(short_last_hours=hours(short_hours), short_last_passed=short_passed,
+                       long_last_hours=hours(long_hours), long_last_passed=long_passed)
 
 
 def get_nvmhealth(j) -> NvmHealth | None:
