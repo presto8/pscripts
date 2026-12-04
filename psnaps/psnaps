@@ -47,6 +47,7 @@ def process_dataset(dataset):
         if ARGS.verbose:
             print(f"{_gb(used_bytes)}  {name}")
         if ARGS.rm:
+            print(f"Removing snapshot: {name}")
             remove_snapshot(name)
             space_after = get_usedbysnapshots(dataset)
             if space_after != space_before:
@@ -66,7 +67,7 @@ def get_datasets(top_dataset):
 
 def get_snapshots(dataset):
     j = run_json(["zfs", "list", "-t", "snapshot", dataset, "--json", "-p"])
-    for name, snapshot in j['datasets'].items():
+    for snapshot in sorted(j['datasets'].values(), key=lambda item: item['name']):
         yield snapshot
 
 
