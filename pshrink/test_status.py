@@ -477,7 +477,7 @@ print(json.dumps({
             rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
-    def test_moves_successful_ffreport_to_logs_dir_and_keeps_failure_log(self):
+    def test_ffreports_are_written_to_logs_dir_for_success_and_failure(self):
         self.make_exe('ffmpeg', '''
 import os, sys
 ffreport = os.environ.get('FFREPORT', '')
@@ -497,8 +497,8 @@ with open(sys.argv[-2], 'w') as f:
 
         code, output = self.run_tty(['b.mkv'], env={'TEST_FAIL': '1'})
         self.assertEqual(code, 1, output)
-        self.assertTrue((self.directory / '0,log,b.mkv.log').exists())
-        self.assertFalse((self.directory / 'logs' / 'b.mkv.log').exists())
+        self.assertFalse((self.directory / '0,log,b.mkv.log').exists())
+        self.assertEqual((self.directory / 'logs' / 'b.mkv.log').read_text(), 'ffmpeg log output\n')
 
         # A successful encode that produced a larger file is abandoned, but its
         # report is still kept in logs/.
