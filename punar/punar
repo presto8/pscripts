@@ -111,8 +111,10 @@ def parse_path(path) -> Optional[ParsedPath]:
         b"Zip archive data": "unzip",
     }
 
+    matched_extension = ""
     for ext, cmd in extensions.items():
         if path.endswith(ext):
+            matched_extension = ext
             break
     else:
         # try and guess filetype
@@ -122,12 +124,14 @@ def parse_path(path) -> Optional[ParsedPath]:
                 break
         else:
             return None
+        matched_extension = os.path.splitext(os.path.basename(path))[1]
 
+    basename = os.path.basename(path)
     return ParsedPath(user_input=path,
                       abspath=os.path.abspath(path),
-                      extension=ext,
+                      extension=matched_extension,
                       extract_command=cmd,
-                      basepath=os.path.basename(path).rstrip(ext),
+                      basepath=basename[:-len(matched_extension)] if matched_extension else basename,
                       basedir=os.path.dirname(os.path.abspath(path)))
 
 
