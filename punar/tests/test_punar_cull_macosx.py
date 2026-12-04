@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "punar"
@@ -75,6 +76,29 @@ class CullMacosxDirectoryTests(unittest.TestCase):
 
             self.assertEqual((root / "real.txt").read_text(), "keep")
             self.assertEqual(parsed.culled_count, 0)
+
+    def test_wrapper_directory_is_unwrapped_after_culling_macosx(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            extracted = base / "archive.tmp"
+            (extracted / "project").mkdir(parents=True)
+            (extracted / "project" / "real.txt").write_text("keep")
+            (extracted / "__MACOSX" / "project").mkdir(parents=True)
+            (extracted / "__MACOSX" / "project" / "._real.txt").write_text("x")
+            parsed = parsed_path(base)
+
+            def fake_extract(p):
+                p.extractedpath = str(extracted)
+
+            with patch.object(punar, "parse_path", return_value=parsed), patch.object(
+                punar, "extract_to_temp", side_effect=fake_extract
+            ):
+                result = punar.extract_archive("archive.zip")
+
+            self.assertEqual(result.finaldir, "project")
+            self.assertEqual(result.filecount, 1)
+            self.assertEqual((base / "project" / "real.txt").read_text(), "keep")
+            self.assertFalse(extracted.exists())
 
     def test_does_nothing_without_cull_flag(self):
         with tempfile.TemporaryDirectory() as temp_dir:

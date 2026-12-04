@@ -209,8 +209,8 @@ def extract_archive(path) -> ExtractArchiveResult | None:
         return None
 
     extract_to_temp(parsed)
-    outer_dir_check(parsed)
     cull(parsed)
+    outer_dir_check(parsed)
 
     finaldir = os.path.basename(parsed.extractedpath)
     filecount = get_file_count(parsed.extractedpath)
