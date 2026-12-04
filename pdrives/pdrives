@@ -115,7 +115,7 @@ class DriveInfo(NamedTuple):
     serial: str
     capacity_bytes: int
     hours: int
-    temp_c: int
+    temp_c: int | None
     failing_smart_attributes: list[str]
     partitions: list[str]
     labels: list[str]
@@ -370,7 +370,8 @@ def _get_drive_info(drivepath) -> DriveInfo | None:
 
     result['capacity_bytes'] = j['user_capacity']['bytes']
     result['hours'] = j['power_on_time']['hours']
-    result['temp_c'] = j['temperature']['current']
+    temperature = j.get('temperature')
+    result['temp_c'] = temperature.get('current') if isinstance(temperature, dict) else None
     result['failing_smart_attributes'] = get_failing_smart_attributes(j)
 
     result['selftest'] = get_selftest(j)
