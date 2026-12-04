@@ -7,6 +7,7 @@ Universal archive extractor.
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -135,8 +136,12 @@ def extract_to_temp(parsed: ParsedPath):
     extract_dir = os.path.join(parsed.basedir, parsed.basepath + "." + datetime.now().strftime("%Y-%m-%dT%H.%M.%S.%f"))
     assert not os.path.exists(extract_dir)
     os.makedirs(extract_dir)
-    with cwd(extract_dir):
-        subprocess.check_output(parsed.extract_command.split() + [parsed.abspath])
+    try:
+        with cwd(extract_dir):
+            subprocess.check_output(parsed.extract_command.split() + [parsed.abspath])
+    except BaseException:
+        shutil.rmtree(extract_dir)
+        raise
     parsed.extractedpath = extract_dir
 
 
