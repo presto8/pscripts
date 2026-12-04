@@ -210,14 +210,17 @@ def format_alert(d: DriveInfo) -> list[str]:
             alerts += [f"selftest-running {remaining}%-remaining"]
         elif st is None:
             alerts += ["short-selftest-overdue"]
-        elif overdue(st.short_last_hours, ARGS.selftest_short_overdue_days * 24):
-            alerts += ["short-selftest-overdue"]
-        elif not st.short_last_passed:
-            alerts += ["short-selftest-failed"]
-        elif overdue(st.long_last_hours, ARGS.selftest_long_overdue_days * 24):
             alerts += ["long-selftest-overdue"]
-        elif not st.long_last_passed:
-            alerts += ["long-selftest-failed"]
+        else:
+            if overdue(st.short_last_hours, ARGS.selftest_short_overdue_days * 24):
+                alerts += ["short-selftest-overdue"]
+            elif not st.short_last_passed:
+                alerts += ["short-selftest-failed"]
+
+            if overdue(st.long_last_hours, ARGS.selftest_long_overdue_days * 24):
+                alerts += ["long-selftest-overdue"]
+            elif not st.long_last_passed:
+                alerts += ["long-selftest-failed"]
 
     if d.nvmhealth:
         if d.nvmhealth.available_spare < 100:
@@ -409,9 +412,13 @@ def parse_selftest_log(j) -> SelftestLog | None:
 
     def hours(x):
         drive_hours = j['power_on_time']['hours']
-        if x != 0 and drive_hours >= 65536 and x < 65536:
-            return x + 65536
-        return x
+        if x == 0:
+            return x
+
+        # The ATA self-test log stores lifetime hours modulo 65536. Unwrap to
+        # the latest matching hour that is not in the drive's future.
+        wraps = max(0, (drive_hours - x) // 65536)
+        return x + wraps * 65536
 
     short = None
     long = None
