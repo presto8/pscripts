@@ -449,7 +449,11 @@ def parse_selftest_log(j) -> SelftestLog | None:
     def test_result(entry):
         if entry is None:
             return 0, False
-        return entry['lifetime_hours'], entry['status']['passed']
+        status = entry.get('status') or {}
+        passed = status.get('passed')
+        if passed is None:
+            passed = status.get('value') == 0
+        return entry['lifetime_hours'], passed
 
     short_hours, short_passed = test_result(short)
     long_hours, long_passed = test_result(long)
