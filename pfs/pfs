@@ -122,7 +122,9 @@ class Work:
             print('already mounted:', fs)
             return
 
-        fs.mount()
+        if not fs.mount():
+            print('mount failed:', fs)
+            return
         fs.set_zfs_slop()
         print('mounted:', fs)
         # small delay for filesystem to update else free space will be wrong
@@ -446,6 +448,8 @@ class Mergerfs:
         if not self.mounted:
             self._mount_pools()
             self._mount_mergerfs()
+            if not self.mounted:
+                return False
             self.do_action('post_mount')
             self.enable_linger()
         return self.mounted
@@ -557,7 +561,10 @@ class Mergerfs:
             opts = ",".join(f"{k}={v}" for k, v in mergerfs_options.items())
             paths = ":".join(x.mountpoint_with_branchmode for x in self.pools)
             print("sudo", "mergerfs", "-o", opts, paths, self.mountpoint)
-            run("sudo", "mergerfs", "-o", opts, paths, self.mountpoint)
+            result = run("sudo", "mergerfs", "-o", opts, paths, self.mountpoint)
+            if result.returncode != 0:
+                detail = result.stderr.strip() or result.stdout.strip()
+                raise Fail(f"mergerfs mount failed: {detail or result.returncode}")
 
     def _unmount_mergerfs(self):
         if self.mounted:
