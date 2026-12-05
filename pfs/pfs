@@ -136,6 +136,10 @@ class Work:
             fs.unmount()
             print('unmounted:', fs)
 
+    def list(self):
+        for pool in self.fs.pools:
+            print(pool)
+
     def check_zfs_slop(self):
         current_slop = get_zfs_slop()
 
