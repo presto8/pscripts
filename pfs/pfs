@@ -344,6 +344,7 @@ class Pool:
         return lsof.stdout.count("\n") - 1
 
     def get_snapshots(self):
+        self.snapshots = []
         result = run("zfs", "list", "-t", "snapshot", self.name, "-H", "-o", "name,used,creation", "-p")
         for row in result.stdout.strip().split("\n"):
             if not row:
@@ -584,17 +585,23 @@ def delete_until_free(fs, gb_wanted):
     bytes_freed = 0
 
     num_generations = 0
-    while bytes_freed < bytes_needed:
+    max_generations = len(fs.snapshot_generations)
+    while bytes_freed < bytes_needed and num_generations < max_generations:
         num_generations += 1
         bytes_freed = delete_oldest_snapshots(fs.pools, num_generations)
 
     total_free = fs.bytes.avail + bytes_freed
-    print(f": done, total free space will be {gb(total_free)} if {num_generations} generations are deleted")
+    if bytes_freed < bytes_needed:
+        print(f": unable to reach target; total free space will be {gb(total_free)} if all {num_generations} generations are deleted")
+    else:
+        print(f": done, total free space will be {gb(total_free)} if {num_generations} generations are deleted")
 
 
 def delete_oldest_snapshots(pools, delete_generations=1):
     all_snapshots = [snapshot for pool in pools for snapshot in pool.get_snapshots()]  # flatten snapshots
     generations = sorted(set([x.creation for x in all_snapshots]))  # get uniques
+    if not generations:
+        return 0
     cutoff_idx = min(delete_generations, len(generations))
     cutoff = generations[cutoff_idx - 1]
     after = datetime.fromtimestamp(0)
