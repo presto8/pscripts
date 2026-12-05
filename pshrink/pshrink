@@ -28,6 +28,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 
 PRINT_LOCK = threading.Lock()
 BOARD = None
+DONE_PATH_WIDTH = 0
 DEBUG = bool(os.environ.get('PSHRINK_DEBUG'))
 AUTO_CPU_TARGET = 0.80
 AUTO_CPU_PAUSE = 0.80
@@ -663,7 +664,8 @@ def format_bitrate(value) -> str | None:
         return None
     if bits <= 0:
         return None
-    return f'{round(bits / 1000)}k'
+    kilobits = round(bits / 1000)
+    return f'{kilobits}k' if kilobits else None
 
 
 def format_encode_plan(streams, cfg) -> str:
@@ -751,7 +753,7 @@ def format_done_stats(stats: dict | None, ok: bool) -> str:
     if old_size is not None and new_size is not None:
         # Percentage first, right-justified, so the remaining columns start aligned.
         parts.append(f'{format_size_pct(old_size, new_size):>5}')
-        parts.append(format_size_delta(old_size, new_size))
+        parts.append(f'{format_bytes(old_size):>5} -> {format_bytes(new_size):>5}')
         if stats.get('kept_original'):
             parts.append('not smaller, kept original')
 
@@ -777,6 +779,14 @@ def format_done_stats(stats: dict | None, ok: bool) -> str:
         elif new_acodec:
             parts.append(f'-> {new_acodec}')
 
+    if old_size is not None and new_size is not None and not stats.get('kept_original'):
+        duration = stats.get('duration')
+        if duration and duration > 0:
+            old_bitrate = format_bitrate(old_size * 8 / duration)
+            new_bitrate = format_bitrate(new_size * 8 / duration)
+            if old_bitrate and new_bitrate:
+                parts.append(f'{old_bitrate:>7} -> {new_bitrate:>7}')
+
     return '  '.join(parts)
 
 
@@ -791,10 +801,13 @@ def format_done_line(path: str, number: int, total: int, ok: bool, stats: dict |
     elapsed_clock = clock(elapsed) if elapsed is not None else '--:--:--'
     summary = format_done_stats(stats, ok)
     suffix = f'  {summary}' if summary else ''
+    display_path = terminal_text(path, 1000)
+    path_width = max(DONE_PATH_WIDTH, len(display_path))
+    path_column = f'{display_path:<{path_width}}' if summary else display_path
     return (
         f" {number:>{position_width}}/{total}  {status}  "
         f"{avg_speed:>8}      {elapsed_clock:>8}  "
-        f"{terminal_text(path, 1000)}{suffix}"
+        f"{path_column}{suffix}"
     )
 
 
@@ -1088,7 +1101,7 @@ def parse_args(argv=None):
 
 
 def main():
-    global BOARD, DEBUG
+    global BOARD, DEBUG, DONE_PATH_WIDTH
     DEBUG = DEBUG or ARGS.debug
     if ARGS.idle:
         wait_until_idle()
@@ -1103,6 +1116,7 @@ def main():
     paths = [path for path in ARGS.paths if not already_done(path)]
     if not paths:
         return 0
+    DONE_PATH_WIDTH = max(len(terminal_text(path, 1000)) for path in paths)
     usable_cpus = get_usable_cpus()
     enabled = not ARGS.script and (ARGS.status if ARGS.status is not None else
                                   sys.stdout.isatty() and os.environ.get('TERM') != 'dumb')

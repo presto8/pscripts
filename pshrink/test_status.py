@@ -222,6 +222,21 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(lines[0].endswith(' 3160k ->  507k'))
         self.assertTrue(lines[1].endswith('30990k -> 1226k'))
 
+    def test_done_lines_align_stats_and_include_final_bitrate(self):
+        stats = {
+            'elapsed': 1,
+            'duration': 10,
+            'old_size': 1_000_000,
+            'new_size': 100_000,
+        }
+        with patch.object(pshrink, 'DONE_PATH_WIDTH', len('long-filename.mp4')):
+            short = pshrink.format_done_line('a.mp4', 1, 2, True, stats)
+            long = pshrink.format_done_line('long-filename.mp4', 2, 2, True, stats)
+
+        self.assertEqual(short.index('-90%'), long.index('-90%'))
+        self.assertIn('800k ->', short)
+        self.assertIn('80k', short)
+
     def test_done_stats_formatting(self):
         self.assertEqual(pshrink.format_bytes(500), '500B')
         self.assertEqual(pshrink.format_bytes(1536), '1.5K')
@@ -250,7 +265,7 @@ class BoardTests(unittest.TestCase):
         }, True)
         self.assertEqual(
             summary,
-            ' -75%  2.0G -> 512M  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            ' -75%   2.0G ->  512M  h264 -> hevc  2160p -> 1080p  aac -> opus   68719k ->  17180k',
         )
 
         kept = pshrink.format_done_stats({
@@ -262,7 +277,7 @@ class BoardTests(unittest.TestCase):
             'new_vcodec': 'hevc',
             'duration': 24.6,
         }, True)
-        self.assertEqual(kept, ' +10%  100M -> 110M  not smaller, kept original')
+        self.assertEqual(kept, ' +10%   100M ->  110M  not smaller, kept original')
         self.assertNotIn('hevc -> hevc', kept)
 
         self.assertEqual(pshrink.format_done_stats({'elapsed': 4.2, 'old_vcodec': 'h264'}, False), '')
@@ -286,7 +301,7 @@ class BoardTests(unittest.TestCase):
         lines = output.getvalue().splitlines()
         self.assertEqual(
             lines[0],
-            '  1/10  done    2.000x      00:02:05  movie.mkv   -60%  1000B -> 400B  vp9 -> hevc',
+            '  1/10  done    2.000x      00:02:05  movie.mkv   -60%  1000B ->  400B  vp9 -> hevc',
         )
         self.assertIn(' 10/10   50%    1.500x  ETA 00:00:34  other.mkv', lines[1])
         self.assertEqual(lines[0].index('movie.mkv'), lines[1].index('other.mkv'))
@@ -449,7 +464,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  a\.mkv   -99%\s+500B ->\s+7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
         # Kept original when output is larger than input.
@@ -458,7 +473,7 @@ print(json.dumps({
         self.assertEqual(code, 0, output)
         self.assertRegex(
             output,
-            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv   \+75%  4B -> 7B  not smaller, kept original',
+            rb' 1/1  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  b\.mkv   \+75%\s+4B ->\s+7B  not smaller, kept original',
         )
 
         # Pipe / --no-status mode also logs the same n/m done line and stats.
@@ -474,7 +489,7 @@ print(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(
             result.stdout,
-            rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv   -99%  500B -> 7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
+            rb' 2/2  done +\d+\.\d{3}x +\d{2}:\d{2}:\d{2}  d\.mkv   -99%\s+500B ->\s+7B  h264 -> hevc  2160p -> 1080p  aac -> opus',
         )
 
     def test_ffreports_are_written_to_logs_dir_for_success_and_failure(self):
