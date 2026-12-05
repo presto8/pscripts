@@ -396,12 +396,14 @@ class Mergerfs:
 
     @property
     def bytes(self):
-        if self.mounted:
-            total, used, free = shutil.disk_usage(self.mountpoint)
-            unavail = sum([x.bytes.unavail for x in self.pools])
-            avail = free - unavail
-            # TODO: Report inaccessible disk space due to read-only
-            return SimpleNamespace(total=total, used=used, avail=avail, unavail=unavail)
+        if not self.mounted:
+            return SimpleNamespace(total=0, used=0, avail=0, unavail=0)
+
+        total, used, free = shutil.disk_usage(self.mountpoint)
+        unavail = sum([x.bytes.unavail for x in self.pools])
+        avail = free - unavail
+        # TODO: Report inaccessible disk space due to read-only
+        return SimpleNamespace(total=total, used=used, avail=avail, unavail=unavail)
 
     @property
     def locks(self) -> dict:
