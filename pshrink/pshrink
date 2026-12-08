@@ -841,7 +841,9 @@ class StatusBoard:
         # Reading the terminal size each tick also handles resize, without signals.
         while not self.stop.wait(0.2 if self.interactive else 1):
             with PRINT_LOCK:
-                self.clear()
+                # Defer flushing the clear sequence until draw() writes the new
+                # frame, avoiding a visible blank board between refreshes.
+                self.clear(flush=False)
                 self.draw()
 
     def start(self, path, number):
@@ -904,13 +906,14 @@ class StatusBoard:
             print(format_done_line(path, number, self.total, ok, stats=stats), flush=True)
             self.draw()
 
-    def clear(self):
+    def clear(self, flush=True):
         if self.height:
             # Cursor stays below our allocated rows; don't overwrite other output.
             height = min(self.height, max(0, shutil.get_terminal_size().lines - 1))
             sys.stdout.write('\r' + '\033[1A\033[2K' * height)
             self.height = 0
-            sys.stdout.flush()
+            if flush:
+                sys.stdout.flush()
 
     def draw(self):
         if not self.enabled or not self.rows:
