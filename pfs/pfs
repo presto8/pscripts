@@ -173,7 +173,8 @@ def get_zfs_slop() -> int:
 
 def read_config(configfile):
     config = configparser.ConfigParser(delimiters=["="])
-    config.read(configfile)
+    if not config.read(configfile):
+        raise Fail(f"unable to read config file: {configfile}")
     return config
 
 
@@ -434,6 +435,8 @@ class Mergerfs:
             action = self.actions[name]
         except KeyError:
             return
+        if not action:
+            return
         cmd = shlex.shlex(action, posix=True)
         cmd.whitespace_split = True
         cmd = list(cmd)
@@ -681,10 +684,10 @@ def config_to_mergerfs(config) -> Generator[Mergerfs, None, None]:
         yield Mergerfs(
             name=name,
             mountpoint=s['mountpoint'],
-            warn_low_gb=int(s['warn_low_gb']),
-            warn_days_without_snapshot=int(s['warn_days_without_snapshot']),
+            warn_low_gb=s.getint('warn_low_gb', fallback=None),
+            warn_days_without_snapshot=s.getint('warn_days_without_snapshot', fallback=None),
             pools=pools,
-            zfs_slop=int(s['zfs_slop']),
+            zfs_slop=s.getint('zfs_slop', fallback=5),
             zfs_properties=zfs_properties,
             actions=actions,
             mergerfs_options=mergerfs_options,
