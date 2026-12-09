@@ -73,7 +73,9 @@ def get_snapshots(dataset):
 
 
 def remove_snapshot(name):
-    subprocess.run(["sudo", "zfs", "destroy", name])
+    result = subprocess.run(["sudo", "zfs", "destroy", name])
+    if result.returncode != 0:
+        raise Fail(f"{name}: zfs destroy failed (exit status {result.returncode})")
 
 
 def get_usedbysnapshots(name):
