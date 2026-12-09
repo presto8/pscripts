@@ -1541,20 +1541,32 @@ def get_stream_info(path) -> StreamInfo:
     return j
 
 
+def stream_is_default(stream) -> bool:
+    return bool(stream.get('disposition', {}).get('default'))
+
+
 def get_audio_bitrate(streams) -> int | None:
-    for stream in streams:
-        if stream['codec_type'] == 'audio':
-            try:
-                return int(stream['bit_rate'])
-            except KeyError:
-                pass
+    audios = [s for s in streams if s.get('codec_type') == 'audio']
+    # Prefer the default track; elsewhere it may be commentary or a dub.
+    for stream in sorted(audios, key=lambda s: not stream_is_default(s)):
+        try:
+            return int(stream['bit_rate'])
+        except (KeyError, TypeError, ValueError):
+            continue
     return None
 
 
 def get_video_wh(streams) -> tuple[int, int] | None:
-    for stream in streams:
-        if stream['codec_type'] == 'video':
+    videos = [
+        s for s in streams
+        if s.get('codec_type') == 'video'
+        and not s.get('disposition', {}).get('attached_pic')
+    ]
+    for stream in sorted(videos, key=lambda s: not stream_is_default(s)):
+        try:
             return int(stream['width']), int(stream['height'])
+        except (KeyError, TypeError, ValueError):
+            continue
     return None
 
 
