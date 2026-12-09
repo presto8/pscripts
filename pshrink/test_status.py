@@ -30,6 +30,36 @@ loader.exec_module(pshrink)
 
 
 class BoardTests(unittest.TestCase):
+    def test_refresh_flushes_only_after_the_redrawn_board(self):
+        class TrackingOutput(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.flush_count = 0
+
+            def flush(self):
+                self.flush_count += 1
+                super().flush()
+
+        class OneRefresh:
+            def __init__(self):
+                self.calls = 0
+
+            def wait(self, _timeout):
+                self.calls += 1
+                return self.calls > 1
+
+        board = pshrink.StatusBoard(True, 1)
+        board.start('a.mkv', 1)
+        board.duration('a.mkv', 10)
+        board.height = 1
+        board.stop = OneRefresh()
+        output = TrackingOutput()
+
+        with contextlib.redirect_stdout(output):
+            board.refresh()
+
+        self.assertEqual(output.flush_count, 1)
+
     def test_progress_and_unknown_duration(self):
         board = pshrink.StatusBoard(True, 2)
         board.start('a.mkv', 1)
