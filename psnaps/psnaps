@@ -82,11 +82,15 @@ def get_usedbysnapshots(name):
     return used
 
 
-def run_json(cmd) -> dict | None:
+def run_json(cmd) -> dict:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        return None
-    return json.loads(result.stdout)
+        detail = result.stderr.strip() or f"command exited with status {result.returncode}"
+        raise Fail(f"{cmd[0]}: {detail}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as e:
+        raise Fail(f"{cmd[0]} returned invalid JSON: {e}") from e
 
 
 def _gb(bytes):
