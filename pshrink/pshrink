@@ -657,6 +657,25 @@ def get_audio_codec(streams) -> str | None:
     return None
 
 
+def opus_channel_layout_options(streams, dropped=(), stereo=False) -> list[str]:
+    """Remap 5.1(side) audio to the layout accepted by FFmpeg's libopus encoder."""
+    if stereo:
+        return []
+    dropped = set(dropped)
+    options = []
+    output_audio_index = 0
+    for stream in streams or []:
+        if stream.get('codec_type') != 'audio' or stream.get('index') in dropped:
+            continue
+        if stream.get('channel_layout') == '5.1(side)':
+            options.extend([
+                f'-filter:a:{output_audio_index}',
+                'channelmap=channel_layout=5.1',
+            ])
+        output_audio_index += 1
+    return options
+
+
 def format_bitrate(value) -> str | None:
     try:
         bits = int(value)
@@ -1361,6 +1380,8 @@ def shrink(
 
     if cfg['opus']:
         opts += ["-c:a", "libopus"]
+        opts += opus_channel_layout_options(
+            cfg['streams'], cfg['drops'], stereo=ARGS.stereo)
         # opts += ["-ac", "2"]  # downmix to 2 channels maximum
         slugs.append("opus")
 

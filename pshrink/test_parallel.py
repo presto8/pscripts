@@ -429,6 +429,42 @@ with open(sys.argv[-2], 'w') as f:
             cfg = {'vertical': 0, 'streams': []}
             self.assertIsNone(pshrink.choose_x265_pools(cfg, 'a.mkv', 2, 16))
 
+    def test_opus_side_surround_streams_use_supported_layout(self):
+        streams = [
+            {'index': 0, 'codec_type': 'video'},
+            {'index': 1, 'codec_type': 'audio', 'channel_layout': '5.1(side)'},
+            {'index': 2, 'codec_type': 'audio', 'channel_layout': 'stereo'},
+            {'index': 3, 'codec_type': 'audio', 'channel_layout': '5.1(side)'},
+        ]
+        self.assertEqual(
+            pshrink.opus_channel_layout_options(streams, dropped=[1]),
+            ['-filter:a:1', 'channelmap=channel_layout=5.1'],
+        )
+        self.assertEqual(pshrink.opus_channel_layout_options(streams, stereo=True), [])
+
+    def test_shrink_adds_channelmap_for_opus_side_surround_audio(self):
+        path = self.directory / 'surround.mkv'
+        path.write_text('input')
+        info = {
+            'format': {'duration': '10'},
+            'streams': [
+                {'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                 'width': 1920, 'height': 1080},
+                {'index': 1, 'codec_type': 'audio', 'codec_name': 'ac3',
+                 'bit_rate': '384000', 'channels': 6, 'channel_layout': '5.1(side)'},
+            ],
+        }
+        args = pshrink.parse_args([str(path)])
+        output = io.StringIO()
+        with patch.object(pshrink, 'ARGS', args, create=True), \
+                patch.object(pshrink, 'run_ffmpeg', return_value=False) as run_ffmpeg, \
+                contextlib.redirect_stdout(output):
+            self.assertFalse(pshrink.shrink(str(path), stream_info=info))
+
+        opts = run_ffmpeg.call_args.args[0]
+        self.assertIn('-filter:a:0', opts)
+        self.assertEqual(opts[opts.index('-filter:a:0') + 1], 'channelmap=channel_layout=5.1')
+
     def test_auto_parallel_uses_nice_and_pools_in_pipe_mode(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), '--parallel', 'a.mkv', 'c_4k.mkv'],
