@@ -442,6 +442,37 @@ with open(sys.argv[-2], 'w') as f:
         )
         self.assertEqual(pshrink.opus_channel_layout_options(streams, stereo=True), [])
 
+    def test_default_mkv_reencodes_mov_text_subtitles(self):
+        path = self.directory / 'mov-text.mkv'
+        path.write_text('input')
+        info = {
+            'format': {'duration': '10'},
+            'streams': [
+                {'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                 'width': 1280, 'height': 720},
+                {'index': 1, 'codec_type': 'subtitle', 'codec_name': 'mov_text'},
+                {'index': 2, 'codec_type': 'subtitle', 'codec_name': 'ass'},
+            ],
+        }
+        args = pshrink.parse_args([str(path)])
+        output = io.StringIO()
+        with patch.object(pshrink, 'ARGS', args, create=True), \
+                patch.object(pshrink, 'run_ffmpeg', return_value=False) as run_ffmpeg, \
+                contextlib.redirect_stdout(output):
+            self.assertFalse(pshrink.shrink(str(path), stream_info=info))
+
+        opts = run_ffmpeg.call_args.args[0]
+        self.assertEqual(opts[opts.index('-c:s:0') + 1], 'srt')
+        self.assertNotIn('-c:s:1', opts)
+        self.assertEqual(
+            pshrink.subtitle_codec_options(info['streams'], [], convert_text=True),
+            ['-c:s:0', 'srt', '-c:s:1', 'srt'],
+        )
+        self.assertEqual(
+            pshrink.subtitle_codec_options(info['streams'], [], convert_mov_text=False),
+            [],
+        )
+
     def test_shrink_adds_channelmap_for_opus_side_surround_audio(self):
         path = self.directory / 'surround.mkv'
         path.write_text('input')
