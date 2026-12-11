@@ -74,7 +74,7 @@ class PassphraseManager:
 
 
 def process_fs(fs):
-    work = Work(fs)
+    work = Work(fs, fix_readonly=getattr(ARGS, 'fix', False))
 
     if ARGS.command:
         work.command(ARGS.command)
@@ -113,6 +113,7 @@ def resolve_partial_command(commands: list[str]):
 @dataclass
 class Work:
     fs: "Mergerfs"
+    fix_readonly: bool = False
 
     def command(self, name):
         func = getattr(self, name)
@@ -124,7 +125,7 @@ class Work:
             print('already mounted:', fs)
             return
 
-        if not fs.mount(fix_readonly=ARGS.fix):
+        if not fs.mount(fix_readonly=self.fix_readonly):
             print('mount failed:', fs)
             return
         fs.set_zfs_slop()

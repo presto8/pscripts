@@ -162,6 +162,8 @@ class PoolReadonlyTests(unittest.TestCase):
         mount_mergerfs.assert_not_called()
 
     def test_work_mount_routes_fix_to_pool(self):
+        self.assertIn('fix_readonly', inspect.signature(pfs.Work).parameters)
+
         class PoolStub:
             def __init__(self):
                 self.mounted = False
@@ -181,20 +183,40 @@ class PoolReadonlyTests(unittest.TestCase):
         pool = PoolStub()
         mergerfs = pfs.Mergerfs(name='test', pools=[pool], mountpoint='/test',
                                 zfs_properties={}, actions={})
-        with patch.object(pfs, 'ARGS', SimpleNamespace(fix=True), create=True), \
-             patch.object(pfs, 'PASSMGR', SimpleNamespace(passphrases=['passphrase']), create=True), \
+        with patch.object(pfs, 'PASSMGR', SimpleNamespace(passphrases=['passphrase']), create=True), \
              patch.object(pfs.Mergerfs, 'mounted', new_callable=PropertyMock,
-                           side_effect=[False, False, True, True]), \
+                          side_effect=[False, False, True, True]), \
              patch.object(pfs.Mergerfs, '__repr__', return_value='test'), \
              patch.object(mergerfs, '_mount_mergerfs'), \
              patch.object(mergerfs, 'set_zfs_slop'), \
              patch.object(mergerfs, 'enable_linger'), \
              patch.object(pfs.time, 'sleep'), \
              contextlib.redirect_stdout(io.StringIO()):
-            pfs.Work(mergerfs).mount()
+            pfs.Work(mergerfs, fix_readonly=True).mount()
 
         self.assertTrue(pool.mounted)
         self.assertIs(pool.fix_readonly, True)
+
+    def test_process_fs_passes_mount_fix(self):
+        class FsStub:
+            mounted = False
+            online = False
+
+            def __init__(self):
+                self.fix_readonly = None
+
+            def mount(self, fix_readonly=False):
+                self.fix_readonly = fix_readonly
+                return False
+
+        fs = FsStub()
+        args = SimpleNamespace(command='mount', fix=True, free_gb=False, verbose=False)
+        with patch.object(pfs, 'ARGS', args, create=True), \
+             contextlib.redirect_stdout(io.StringIO()):
+            result = pfs.process_fs(fs)
+
+        self.assertEqual(result, 1)
+        self.assertIs(fs.fix_readonly, True)
 
     def test_mount_help_documents_fix(self):
         result = subprocess.run(

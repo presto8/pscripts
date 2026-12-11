@@ -4,7 +4,7 @@
 
 **Goal:** Stop `pfs mount` when a writable-configured pool has stale ZFS `readonly=on`, unless the user explicitly opts into clearing it with `--fix`.
 
-**Architecture:** Add one `Pool` helper to compare the live ZFS property with config intent and optionally clear only unexpected read-only state. Thread the mount-only `--fix` option through `Work`, `Mergerfs`, and `Pool`; validate pools before mounting and also check pools already mounted.
+**Architecture:** Add one `Pool` helper to compare the live ZFS property with config intent and optionally clear only unexpected read-only state. Capture the mount-only `--fix` value in `Work` (defaulting to false for direct callers), then thread it through `Mergerfs` and `Pool`; validate pools before mounting and also check pools already mounted.
 
 **Tech Stack:** Python 3, argparse, standard-library `unittest`, mocked subprocess calls.
 
@@ -82,7 +82,8 @@
 - Test: `pfs/test_readonly.py`
 
 **Interfaces:**
-- `pfs mount --fix` sets `ARGS.fix`; all other subcommands remain unchanged.
+- `pfs mount --fix` sets `ARGS.fix`; `process_fs` captures it in `Work.fix_readonly` using a false default, and all other subcommands remain unchanged.
+- `Work.fix_readonly: bool = False` keeps direct `Work(fs).mount()` callers independent of module-level CLI state.
 - `Pool.mount(passphrase, zfs_properties, fix_readonly=False)` imports the pool, checks readonly before `zfs mount`, then preserves the current load-key, mount, and property-check order.
 - `Mergerfs.mount(fix_readonly=False)` forwards the flag to `_mount_pools(fix_readonly=False)`.
 - `_mount_pools` checks already-mounted pools too, before mergerfs is mounted.
@@ -94,6 +95,7 @@
   - `test_mount_fix_clears_readonly_before_zfs_mount`: `zfs set readonly=off` and read-back occur before `zfs mount`.
   - `test_already_mounted_pool_is_checked`: `_mount_pools` checks a mounted pool and propagates `Fail` before `_mount_mergerfs` can run.
   - `test_work_mount_routes_fix_to_pool`: `Work.mount` → `Mergerfs.mount` → `_mount_pools` forwards the enabled flag to the pool.
+  - `test_process_fs_passes_mount_fix`: the CLI mount option reaches `Work.fix_readonly` through `process_fs`.
   - `test_mount_help_documents_fix`: `python3 pfs/pfs mount --help` shows `--fix` and its behavior.
 
 - [ ] **Step 2: Run the tests and confirm the mount-flow cases fail**
@@ -103,7 +105,7 @@
 
 - [ ] **Step 3: Add `--fix` and wire the guard through the mount flow**
 
-  Add the option to the `mount` subparser. Pass it from `Work.mount` through `Mergerfs.mount` and `_mount_pools` to `Pool.mount`; check already-mounted pools before proceeding to `_mount_mergerfs`.
+  Add the option to the `mount` subparser. Capture it in `Work.fix_readonly` from `process_fs`, then pass that value through `Work.mount`, `Mergerfs.mount`, and `_mount_pools` to `Pool.mount`; check already-mounted pools before proceeding to `_mount_mergerfs`.
 
 - [ ] **Step 4: Run focused tests, CLI help, and compile checks**
 
