@@ -296,6 +296,36 @@ class Pool:
         for field, value in props_to_check.items():
             self.check_property(field, value)
 
+    def check_readonly(self, zfs_properties: dict[str, str] | None, fix: bool = False) -> None:
+        expected = (zfs_properties or {}).get("readonly", "on" if self.readonly else "off")
+        result = run("zfs", "get", "-H", "-p", "-o", "value", "readonly", self.name)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise Fail(f"!! can't check ZFS readonly for {self.name}: {detail}")
+
+        actual = result.stdout.strip()
+        if actual not in {"on", "off"}:
+            raise Fail(f"!! unexpected ZFS readonly value for {self.name}: {actual!r}")
+        if expected == "on" or actual != "on":
+            return
+
+        if not fix:
+            raise Fail(
+                f"!! {self.name} is ZFS-readonly (readonly=on), but its config expects writable access; "
+                "refusing to mount. Run 'pfs mount --fix' to set readonly=off"
+            )
+
+        print(f"fixing {self.name}: setting ZFS readonly=off", flush=True)
+        result = run("sudo", "zfs", "set", "readonly=off", self.name)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise Fail(f"!! can't set readonly=off for {self.name}: {detail}")
+
+        result = run("zfs", "get", "-H", "-p", "-o", "value", "readonly", self.name)
+        if result.returncode != 0 or result.stdout.strip() != "off":
+            detail = result.stderr.strip() or f"value is {result.stdout.strip()!r}"
+            raise Fail(f"!! ZFS readonly for {self.name} was not cleared: {detail}")
+
     @property
     def key_loaded(self):
         return self.get("keystatus") == "available"
