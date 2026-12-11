@@ -32,7 +32,9 @@ def parse_args():
         commands.append(name)
         return subparsers.add_parser(name, *args, **kwargs)
 
-    add_command('mount', help='mount filesystem')
+    mount = add_command('mount', help='mount filesystem')
+    mount.add_argument('--fix', action='store_true',
+                       help='clear stale ZFS readonly=on when config expects writable access')
     add_command('unmount', help='mount filesystem')
     add_command('list', help='list filesystem/mergerfs info')
     add_command('locks', help='show locks on filesystems')
@@ -122,7 +124,7 @@ class Work:
             print('already mounted:', fs)
             return
 
-        if not fs.mount():
+        if not fs.mount(fix_readonly=ARGS.fix):
             print('mount failed:', fs)
             return
         fs.set_zfs_slop()
@@ -353,9 +355,10 @@ class Pool:
             result += "=" + self.branchmode
         return result
 
-    def mount(self, passphrase, zfs_properties):
+    def mount(self, passphrase, zfs_properties, fix_readonly: bool = False):
         if not self.mounted:
             if self.import_():
+                self.check_readonly(zfs_properties, fix=fix_readonly)
                 self.load_key(passphrase)
                 run("sudo", "zfs", "mount", self.name)
                 self.check_properties(zfs_properties)
@@ -477,9 +480,9 @@ class Mergerfs:
         if result.returncode != 0:
             print('!! unable to enable linger')
 
-    def mount(self):
+    def mount(self, fix_readonly: bool = False):
         if not self.mounted:
-            self._mount_pools()
+            self._mount_pools(fix_readonly=fix_readonly)
             self._mount_mergerfs()
             if not self.mounted:
                 return False
@@ -554,12 +557,14 @@ class Mergerfs:
         # print(result)
         return result.returncode == 0
 
-    def _mount_pools(self):
+    def _mount_pools(self, fix_readonly: bool = False):
         for pool in self.pools:
+            if pool.mounted:
+                pool.check_readonly(self.zfs_properties, fix=fix_readonly)
             while not pool.mounted:
                 # try existing passphrases
                 for pw in PASSMGR.passphrases:
-                    if pool.mount(pw, self.zfs_properties):
+                    if pool.mount(pw, self.zfs_properties, fix_readonly=fix_readonly):
                         break
                 else:
                     # prompt for a new passphrase and try again

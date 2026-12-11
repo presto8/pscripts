@@ -1,12 +1,16 @@
 """Read-only mount guard tests: python3 -m unittest -v test_readonly.py."""
 
+import contextlib
+import inspect
 import importlib.machinery
 import importlib.util
+import io
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import PropertyMock, call, patch
 
 
 SCRIPT = Path(__file__).with_name('pfs')
@@ -49,7 +53,7 @@ class PoolReadonlyTests(unittest.TestCase):
             self.result(stdout='on\n'),
             self.result(),
             self.result(stdout='off\n'),
-        ]) as run:
+        ]) as run, contextlib.redirect_stdout(io.StringIO()):
             self.check_readonly(pool, {}, fix=True)
 
         self.assertEqual(run.call_args_list, [
@@ -99,9 +103,108 @@ class PoolReadonlyTests(unittest.TestCase):
         for responses in cases:
             with self.subTest(responses=responses):
                 pool = self.pool()
-                with patch.object(pfs, 'run', side_effect=responses):
+                with patch.object(pfs, 'run', side_effect=responses), \
+                     contextlib.redirect_stdout(io.StringIO()):
                     with self.assertRaises(pfs.Fail):
                         self.check_readonly(pool, {}, fix=True)
+
+    def test_mount_refuses_before_zfs_mount(self):
+        pool = self.pool()
+        with patch.object(pfs.Pool, 'mounted', new_callable=PropertyMock, side_effect=[False, True]), \
+             patch.object(pool, 'import_', return_value=True), \
+             patch.object(pool, 'load_key') as load_key, \
+             patch.object(pool, 'check_properties') as check_properties, \
+             patch.object(pfs, 'run', return_value=self.result(stdout='on\n')) as run:
+            with self.assertRaises(pfs.Fail):
+                pool.mount('passphrase', {})
+
+        self.assertEqual(run.call_args_list, [self.get_readonly_call()])
+        load_key.assert_not_called()
+        check_properties.assert_not_called()
+
+    def test_mount_fix_clears_readonly_before_zfs_mount(self):
+        pool = self.pool()
+        self.assertIn('fix_readonly', inspect.signature(pool.mount).parameters)
+        with patch.object(pfs.Pool, 'mounted', new_callable=PropertyMock, side_effect=[False, True]), \
+             patch.object(pool, 'import_', return_value=True), \
+             patch.object(pool, 'load_key') as load_key, \
+             patch.object(pool, 'check_properties') as check_properties, \
+             patch.object(pfs, 'run', side_effect=[
+                 self.result(stdout='on\n'),
+                 self.result(),
+                 self.result(stdout='off\n'),
+                 self.result(),
+             ]) as run, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(pool.mount('passphrase', {}, fix_readonly=True))
+
+        self.assertEqual(run.call_args_list, [
+            self.get_readonly_call(),
+            call('sudo', 'zfs', 'set', 'readonly=off', 'tank/data'),
+            self.get_readonly_call(),
+            call('sudo', 'zfs', 'mount', 'tank/data'),
+        ])
+        load_key.assert_called_once_with('passphrase')
+        check_properties.assert_called_once_with({})
+
+    def test_already_mounted_pool_is_checked(self):
+        readonly_check = unittest.mock.Mock(side_effect=pfs.Fail('blocked'))
+        pool = SimpleNamespace(mounted=True, check_readonly=readonly_check)
+        mergerfs = pfs.Mergerfs(name='test', pools=[pool], mountpoint='/test', zfs_properties={})
+        with patch.object(pfs.Mergerfs, 'mounted', new_callable=PropertyMock, return_value=False), \
+             patch.object(mergerfs, '_mount_mergerfs') as mount_mergerfs, \
+             patch.object(mergerfs, 'do_action'), \
+             patch.object(mergerfs, 'enable_linger'):
+            with self.assertRaises(pfs.Fail):
+                mergerfs.mount()
+
+        readonly_check.assert_called_once_with({}, fix=False)
+        mount_mergerfs.assert_not_called()
+
+    def test_work_mount_routes_fix_to_pool(self):
+        class PoolStub:
+            def __init__(self):
+                self.mounted = False
+                self.fix_readonly = None
+
+            def mount(self, passphrase, zfs_properties, fix_readonly=False):
+                self.fix_readonly = fix_readonly
+                self.mounted = True
+                return True
+
+            def check_readonly(self, zfs_properties, fix=False):
+                pass
+
+            def __repr__(self):
+                return 'PoolStub'
+
+        pool = PoolStub()
+        mergerfs = pfs.Mergerfs(name='test', pools=[pool], mountpoint='/test',
+                                zfs_properties={}, actions={})
+        with patch.object(pfs, 'ARGS', SimpleNamespace(fix=True), create=True), \
+             patch.object(pfs, 'PASSMGR', SimpleNamespace(passphrases=['passphrase']), create=True), \
+             patch.object(pfs.Mergerfs, 'mounted', new_callable=PropertyMock,
+                           side_effect=[False, False, True, True]), \
+             patch.object(pfs.Mergerfs, '__repr__', return_value='test'), \
+             patch.object(mergerfs, '_mount_mergerfs'), \
+             patch.object(mergerfs, 'set_zfs_slop'), \
+             patch.object(mergerfs, 'enable_linger'), \
+             patch.object(pfs.time, 'sleep'), \
+             contextlib.redirect_stdout(io.StringIO()):
+            pfs.Work(mergerfs).mount()
+
+        self.assertTrue(pool.mounted)
+        self.assertIs(pool.fix_readonly, True)
+
+    def test_mount_help_documents_fix(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), 'mount', '--help'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--fix', result.stdout)
+        self.assertIn('readonly=on', result.stdout)
 
 
 if __name__ == '__main__':

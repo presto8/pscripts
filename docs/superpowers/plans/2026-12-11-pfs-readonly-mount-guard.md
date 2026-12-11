@@ -93,6 +93,7 @@
   - `test_mount_refuses_before_zfs_mount`: stale readonly on an unmounted writable pool raises before any `zfs mount` call.
   - `test_mount_fix_clears_readonly_before_zfs_mount`: `zfs set readonly=off` and read-back occur before `zfs mount`.
   - `test_already_mounted_pool_is_checked`: `_mount_pools` checks a mounted pool and propagates `Fail` before `_mount_mergerfs` can run.
+  - `test_work_mount_routes_fix_to_pool`: `Work.mount` → `Mergerfs.mount` → `_mount_pools` forwards the enabled flag to the pool.
   - `test_mount_help_documents_fix`: `python3 pfs/pfs mount --help` shows `--fix` and its behavior.
 
 - [ ] **Step 2: Run the tests and confirm the mount-flow cases fail**
@@ -118,6 +119,6 @@
 - [ ] **Step 5: Commit Task 2**
 
   ```bash
-  git add pfs/pfs pfs/test_readonly.py
+  git add pfs/pfs pfs/test_readonly.py docs/superpowers/plans/2026-12-11-pfs-readonly-mount-guard.md
   git commit -m "pfs: refuse stale readonly mounts"
   ```
