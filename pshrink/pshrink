@@ -1368,8 +1368,9 @@ def shrink(
     for stream in cfg['drops']:
         opts += ["-map", f"-0:{stream}"]
 
-    if ARGS.srt:
-        opts += subtitle_codec_options(cfg['streams'], cfg['drops'])
+    opts += subtitle_codec_options(
+        cfg['streams'], cfg['drops'], convert_text=ARGS.srt,
+        convert_mov_text=not ARGS.mp4)
 
     if ARGS.stereo:
         opts += ["-ac", "2"]        # downmix to stereo if more channels
@@ -1565,8 +1566,8 @@ TEXT_SUBTITLE_CODECS = {
 }
 
 
-def subtitle_codec_options(streams, dropped) -> list[str]:
-    """Convert text subtitles to srt; copy bitmap subtitles, which cannot be."""
+def subtitle_codec_options(streams, dropped, convert_text=False, convert_mov_text=False) -> list[str]:
+    """Convert requested text subtitles and Matroska-incompatible mov_text; copy other tracks."""
     opts = []
     ordinal = 0
     dropped = set(dropped)
@@ -1574,7 +1575,14 @@ def subtitle_codec_options(streams, dropped) -> list[str]:
         if stream.get('codec_type') != 'subtitle' or stream['index'] in dropped:
             continue
         codec = stream.get('codec_name', '')
-        opts += [f"-c:s:{ordinal}", "srt" if codec in TEXT_SUBTITLE_CODECS else "copy"]
+        if convert_text:
+            target_codec = 'srt' if codec in TEXT_SUBTITLE_CODECS else 'copy'
+        elif convert_mov_text and codec == 'mov_text':
+            target_codec = 'srt'
+        else:
+            target_codec = None
+        if target_codec is not None:
+            opts += [f"-c:s:{ordinal}", target_codec]
         ordinal += 1
     return opts
 
