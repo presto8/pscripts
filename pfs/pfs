@@ -32,7 +32,9 @@ def parse_args():
         commands.append(name)
         return subparsers.add_parser(name, *args, **kwargs)
 
-    add_command('mount', help='mount filesystem')
+    mount = add_command('mount', help='mount filesystem')
+    mount.add_argument('--fix', action='store_true',
+                       help='clear stale ZFS readonly=on when config expects writable access')
     add_command('unmount', help='mount filesystem')
     add_command('list', help='list filesystem/mergerfs info')
     add_command('locks', help='show locks on filesystems')
@@ -72,7 +74,7 @@ class PassphraseManager:
 
 
 def process_fs(fs):
-    work = Work(fs)
+    work = Work(fs, fix_readonly=getattr(ARGS, 'fix', False))
 
     if ARGS.command:
         work.command(ARGS.command)
@@ -111,6 +113,7 @@ def resolve_partial_command(commands: list[str]):
 @dataclass
 class Work:
     fs: "Mergerfs"
+    fix_readonly: bool = False
 
     def command(self, name):
         func = getattr(self, name)
@@ -122,7 +125,7 @@ class Work:
             print('already mounted:', fs)
             return
 
-        if not fs.mount():
+        if not fs.mount(fix_readonly=self.fix_readonly):
             print('mount failed:', fs)
             return
         fs.set_zfs_slop()
@@ -296,6 +299,36 @@ class Pool:
         for field, value in props_to_check.items():
             self.check_property(field, value)
 
+    def check_readonly(self, zfs_properties: dict[str, str] | None, fix: bool = False) -> None:
+        expected = (zfs_properties or {}).get("readonly", "on" if self.readonly else "off")
+        result = run("zfs", "get", "-H", "-p", "-o", "value", "readonly", self.name)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise Fail(f"!! can't check ZFS readonly for {self.name}: {detail}")
+
+        actual = result.stdout.strip()
+        if actual not in {"on", "off"}:
+            raise Fail(f"!! unexpected ZFS readonly value for {self.name}: {actual!r}")
+        if expected == "on" or actual != "on":
+            return
+
+        if not fix:
+            raise Fail(
+                f"!! {self.name} is ZFS-readonly (readonly=on), but its config expects writable access; "
+                "refusing to mount. Run 'pfs mount --fix' to set readonly=off"
+            )
+
+        print(f"fixing {self.name}: setting ZFS readonly=off", flush=True)
+        result = run("sudo", "zfs", "set", "readonly=off", self.name)
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise Fail(f"!! can't set readonly=off for {self.name}: {detail}")
+
+        result = run("zfs", "get", "-H", "-p", "-o", "value", "readonly", self.name)
+        if result.returncode != 0 or result.stdout.strip() != "off":
+            detail = result.stderr.strip() or f"value is {result.stdout.strip()!r}"
+            raise Fail(f"!! ZFS readonly for {self.name} was not cleared: {detail}")
+
     @property
     def key_loaded(self):
         return self.get("keystatus") == "available"
@@ -323,9 +356,10 @@ class Pool:
             result += "=" + self.branchmode
         return result
 
-    def mount(self, passphrase, zfs_properties):
+    def mount(self, passphrase, zfs_properties, fix_readonly: bool = False):
         if not self.mounted:
             if self.import_():
+                self.check_readonly(zfs_properties, fix=fix_readonly)
                 self.load_key(passphrase)
                 run("sudo", "zfs", "mount", self.name)
                 self.check_properties(zfs_properties)
@@ -447,9 +481,9 @@ class Mergerfs:
         if result.returncode != 0:
             print('!! unable to enable linger')
 
-    def mount(self):
+    def mount(self, fix_readonly: bool = False):
         if not self.mounted:
-            self._mount_pools()
+            self._mount_pools(fix_readonly=fix_readonly)
             self._mount_mergerfs()
             if not self.mounted:
                 return False
@@ -524,12 +558,14 @@ class Mergerfs:
         # print(result)
         return result.returncode == 0
 
-    def _mount_pools(self):
+    def _mount_pools(self, fix_readonly: bool = False):
         for pool in self.pools:
+            if pool.mounted:
+                pool.check_readonly(self.zfs_properties, fix=fix_readonly)
             while not pool.mounted:
                 # try existing passphrases
                 for pw in PASSMGR.passphrases:
-                    if pool.mount(pw, self.zfs_properties):
+                    if pool.mount(pw, self.zfs_properties, fix_readonly=fix_readonly):
                         break
                 else:
                     # prompt for a new passphrase and try again
