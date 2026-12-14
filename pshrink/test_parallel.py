@@ -1,5 +1,6 @@
 """Tests for --parallel / --parallel auto adaptive scheduling: python3 -m unittest -v test_parallel.py."""
 
+import ast
 import contextlib
 import errno
 import fcntl
@@ -32,6 +33,25 @@ loader.exec_module(pshrink)
 
 
 class CliTests(unittest.TestCase):
+    def test_cli_help_strings_are_valid_argparse_formats(self):
+        tree = ast.parse(SCRIPT.read_text())
+        help_strings = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr != 'add_argument':
+                continue
+            for keyword in node.keywords:
+                if keyword.arg == 'help' and isinstance(keyword.value, ast.Constant):
+                    if isinstance(keyword.value.value, str):
+                        help_strings.append(keyword.value.value)
+
+        self.assertTrue(help_strings)
+        for help_text in help_strings:
+            parser = pshrink.argparse.ArgumentParser(add_help=False)
+            parser.add_argument('--test-option', help=help_text)
+            parser.format_help()
+
     def test_parallel_variants(self):
         self.assertEqual(pshrink.parse_args(['a.mkv']).parallel, 'auto')
         self.assertTrue(pshrink.parse_args(['a.mkv']).auto)
