@@ -80,12 +80,13 @@ def process_fs(fs):
         delete_until_free(fs, ARGS.free_gb)
         return 0
 
-    print(fs)
+    status, online = fs.report()
+    print(status)
     if ARGS.verbose:
         for pool in fs.pools:
             print(f"\t{pool}")
 
-    return 0 if fs.online else 1
+    return 0 if online else 1
 
 
 def resolve_partial_command(commands: list[str]):
@@ -378,20 +379,27 @@ class Mergerfs:
     def __post_init__(self):
         self._generations = None
 
-    def __repr__(self):
+    def report(self) -> tuple[str, bool]:
         if not self.mounted:
-            status = "OFFLINE"
+            errors, _ = self._status()
+            return f"{self.name} OFFLINE", not errors
+
+        byte_info = self.bytes
+        errors, capacity = self._status()
+        total = capacity[0] if capacity is not None else byte_info.total
+        info = [f"mountpoint={self.mountpoint}", f"total={tb(total)}TB", f"avail={tb(byte_info.avail, 3)}TB locks={self.lock_count}"]
+        if byte_info.unavail:
+            info += [f"unavail-ro={tb(byte_info.unavail)}TB"]
+        if not errors:
+            status = "online"
         else:
-            info = [f"mountpoint={self.mountpoint}", f"total={tb(self.bytes.total)}TB", f"avail={tb(self.bytes.avail, 3)}TB locks={self.lock_count}"]
-            if self.bytes.unavail:
-                info += [f"unavail-ro={tb(self.bytes.unavail)}TB"]
-            if not self.degraded:
-                status = "online"
-            else:
-                reasons = " ".join(self.degraded)
-                status = "DEGRADED " + reasons
-            status = status + " " + " ".join(info)
-        return f"{self.name} {status}"
+            reasons = " ".join(errors)
+            status = "DEGRADED " + reasons
+        status = status + " " + " ".join(info)
+        return f"{self.name} {status}", not errors
+
+    def __repr__(self):
+        return self.report()[0]
 
     @property
     def bytes(self):
@@ -463,21 +471,37 @@ class Mergerfs:
             return self.pools[0].name
         return ":".join([os.path.basename(x.mountpoint) for x in self.pools])
 
-    @property
-    def degraded(self) -> list[str]:
+    def _capacity_check(self) -> tuple[int, int, bool]:
+        attempts = 3
+        for attempt in range(attempts):
+            actual_total = shutil.disk_usage(self.mountpoint).total
+            expected_total = sum(
+                shutil.disk_usage(pool.mountpoint).total for pool in self.pools
+            )
+            mismatch = actual_total < expected_total
+            if not mismatch or attempt == attempts - 1:
+                return actual_total, expected_total, mismatch
+            time.sleep(1)
+
+    def _status(self) -> tuple[list[str], tuple[int, int, bool] | None]:
         pools_unmounted = [x.mounted for x in self.pools].count(False)
         if pools_unmounted > 0:
-            return [f"{pools_unmounted}_POOLS_UNMOUNTED"]
+            return [f"{pools_unmounted}_POOLS_UNMOUNTED"], None
 
         filesystem_name_output = run("df", "--output=source", self.mountpoint).stdout.split("\n")
         mergerfs_fully_mounted = self.expected_name in filesystem_name_output
         if not mergerfs_fully_mounted:
-            return ["INCOMPLETE_MERGERFS_MOUNT"]
+            return ["INCOMPLETE_MERGERFS_MOUNT"], None
 
         errs = []
 
-        if self.bytes.total < self.expected_bytes:
-            errs.append(f"EXPECTED_{tb(self.expected_bytes)}_TB")
+        capacity = self._capacity_check()
+        actual_total, expected_total, mismatch = capacity
+        if mismatch:
+            errs.append(
+                f"EXPECTED_{tb(expected_total)}_TB "
+                f"actual_bytes={actual_total} expected_bytes={expected_total}"
+            )
 
         if self.warn_low_gb is not None and self.bytes.avail < self.warn_low_gb * (1024 ** 3):
             errs.append("LOW-FREE-SPACE")
@@ -486,7 +510,11 @@ class Mergerfs:
         if actual_slop != self.zfs_slop:
             errs.append(f"ZFS-SLOP-IS-{actual_slop}-WANT-{self.zfs_slop}")
 
-        return errs
+        return errs, capacity
+
+    @property
+    def degraded(self) -> list[str]:
+        return self._status()[0]
 
     def set_zfs_slop(self):
         actual_slop = get_zfs_slop()
