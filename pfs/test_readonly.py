@@ -209,6 +209,9 @@ class PoolReadonlyTests(unittest.TestCase):
                 self.fix_readonly = fix_readonly
                 return False
 
+            def report(self):
+                return "test", self.online
+
         fs = FsStub()
         args = SimpleNamespace(command='mount', fix=True, free_gb=False, verbose=False)
         with patch.object(pfs, 'ARGS', args, create=True), \
