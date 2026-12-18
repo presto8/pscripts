@@ -182,6 +182,42 @@ def read_config(configfile):
     return config
 
 
+def parse_size(value: str) -> int:
+    value = value.strip().upper()
+    if not value:
+        raise ValueError("empty size")
+    suffix = value[-1]
+    if suffix in "KMGT":
+        return int(value[:-1]) * 1024 ** ("KMGT".index(suffix) + 1)
+    return int(value)
+
+
+@dataclass
+class BranchSpec:
+    path: str
+    mode: str = "RW"
+    minfreespace: int | None = None
+
+
+def parse_branches(value: str) -> list[BranchSpec]:
+    result = []
+    for entry in value.split(":"):
+        entry = entry.strip()
+        if not entry:
+            continue
+        path, sep, options = entry.partition("=")
+        mode = "RW"
+        minfreespace = None
+        if sep:
+            fields = options.split(",")
+            if fields[0]:
+                mode = fields[0].strip().upper()
+            if len(fields) > 1 and fields[1]:
+                minfreespace = parse_size(fields[1])
+        result.append(BranchSpec(path=path, mode=mode, minfreespace=minfreespace))
+    return result
+
+
 @dataclass
 class Snapshot:
     name: str
@@ -551,11 +587,52 @@ class Mergerfs:
         if self.warn_low_gb is not None and self.bytes.avail < self.warn_low_gb * (1024 ** 3):
             errs.append("LOW-FREE-SPACE")
 
+        create_branch_error = self._create_branch_check()
+        if create_branch_error:
+            errs.append(create_branch_error)
+
         actual_slop = get_zfs_slop()
         if actual_slop != self.zfs_slop:
             errs.append(f"ZFS-SLOP-IS-{actual_slop}-WANT-{self.zfs_slop}")
 
         return errs, capacity
+
+    def _create_branch_check(self) -> str | None:
+        xattr_path = os.path.join(self.mountpoint, ".mergerfs")
+        try:
+            branches_raw = os.getxattr(xattr_path, "user.mergerfs.branches")
+            minfree_raw = os.getxattr(xattr_path, "user.mergerfs.minfreespace")
+            branches_value = branches_raw.decode() if isinstance(branches_raw, bytes) else branches_raw
+            minfree_value = minfree_raw.decode() if isinstance(minfree_raw, bytes) else minfree_raw
+            global_minfreespace = parse_size(minfree_value)
+            branches = parse_branches(branches_value)
+        except (OSError, ValueError):
+            return None
+
+        ro_nc = 0
+        low = 0
+        eligible = 0
+        for branch in branches:
+            if branch.mode in ("RO", "NC"):
+                ro_nc += 1
+                continue
+            try:
+                st = os.statvfs(branch.path)
+            except OSError:
+                ro_nc += 1
+                continue
+            if st.f_flag & os.ST_RDONLY:
+                ro_nc += 1
+                continue
+            minfreespace = branch.minfreespace if branch.minfreespace is not None else global_minfreespace
+            if st.f_bavail * st.f_frsize < minfreespace:
+                low += 1
+                continue
+            eligible += 1
+
+        if eligible:
+            return None
+        return f"NO-CREATE-BRANCH(minfreespace={gb(global_minfreespace)},ro_nc={ro_nc},low={low})"
 
     @property
     def degraded(self) -> list[str]:
