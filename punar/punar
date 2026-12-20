@@ -202,10 +202,36 @@ def cull(parsed: ParsedPath):
         parsed.culled_count += 1
 
 
+def validate_archive(parsed: ParsedPath) -> bool:
+    validation_args = {
+        "7z": ["t"],
+        "unzip": ["-t"],
+        "unrar": ["t"],
+        "tar": ["tf"],
+    }
+    extractor = parsed.extract_command.split()[0]
+    result = subprocess.run(
+        [extractor, *validation_args[extractor], parsed.abspath],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return True
+
+    print(f"invalid archive: {parsed.user_input}", file=sys.stderr)
+    details = result.stderr.strip() or result.stdout.strip()
+    if details:
+        print(details, file=sys.stderr)
+    return False
+
+
 def extract_archive(path) -> ExtractArchiveResult | None:
     parsed = parse_path(path)
     if parsed is None:
         print(f"unsupported archive: {path}, skipping", file=sys.stderr)
+        return None
+
+    if not validate_archive(parsed):
         return None
 
     extract_to_temp(parsed)

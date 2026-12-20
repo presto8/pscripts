@@ -1,0 +1,131 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "punar"
+
+
+TOOL_STUB = '''#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ["PUNAR_TEST_LOG"], "a") as log:
+    log.write(json.dumps([tool, args]) + "\\n")
+
+validation = (
+    (tool == "7z" and args[0] == "t")
+    or (tool == "unzip" and args[0] == "-t")
+    or (tool == "unrar" and args[0] == "t")
+    or (tool == "tar" and args[0] == "tf")
+)
+if validation:
+    sys.exit(2 if Path(args[-1]).name.startswith("corrupt") else 0)
+
+Path("extracted.txt").write_text("extracted")
+'''
+
+
+class PunarValidationCliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        self.log = self.root / "commands.jsonl"
+
+        for tool in ("7z", "unzip", "unrar", "tar"):
+            stub = self.bin_dir / tool
+            stub.write_text(TOOL_STUB)
+            stub.chmod(0o755)
+
+        file_stub = self.bin_dir / "file"
+        file_stub.write_text("#!/usr/bin/env python3\nprint('Zip archive data')\n")
+        file_stub.chmod(0o755)
+
+        self.env = os.environ.copy()
+        self.env["PATH"] = f"{self.bin_dir}{os.pathsep}{self.env['PATH']}"
+        self.env["PUNAR_TEST_LOG"] = str(self.log)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def run_punar(self, *archive_names):
+        archives = []
+        for name in archive_names:
+            archive = self.root / name
+            archive.write_bytes(b"fixture archive")
+            archives.append(str(archive))
+
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), *archives],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        events = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return result, events
+
+    def test_cli_validates_each_supported_format_before_extracting(self):
+        cases = (
+            ("valid.zip", "7z", "t", "x"),
+            ("valid.7z", "7z", "t", "x"),
+            ("valid.rar", "unrar", "t", "x"),
+            ("valid.tar.gz", "tar", "tf", "xf"),
+        )
+
+        for name, tool, validation_arg, extraction_arg in cases:
+            with self.subTest(archive=name):
+                self.log.unlink(missing_ok=True)
+                result, events = self.run_punar(name)
+                archive_path = str(self.root / name)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    events,
+                    [
+                        [tool, [validation_arg, archive_path]],
+                        [tool, [extraction_arg, archive_path]],
+                    ],
+                )
+
+    def test_cli_skips_corrupt_archive_and_continues_with_later_input(self):
+        result, events = self.run_punar("corrupt.zip", "valid.tar")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid archive", result.stderr.lower())
+        self.assertEqual(
+            events,
+            [
+                ["7z", ["t", str(self.root / "corrupt.zip")]],
+                ["tar", ["tf", str(self.root / "valid.tar")]],
+                ["tar", ["xf", str(self.root / "valid.tar")]],
+            ],
+        )
+        self.assertFalse(any(path.is_dir() and path.name.startswith("corrupt.") for path in self.root.iterdir()))
+
+    def test_cli_validates_extensionless_zip_with_unzip_test_mode(self):
+        result, events = self.run_punar("extensionless")
+        archive_path = str(self.root / "extensionless")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            events,
+            [
+                ["unzip", ["-t", archive_path]],
+                ["unzip", [archive_path]],
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
