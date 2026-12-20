@@ -91,8 +91,8 @@ class CullMacosxDirectoryTests(unittest.TestCase):
                 p.extractedpath = str(extracted)
 
             with patch.object(punar, "parse_path", return_value=parsed), patch.object(
-                punar, "extract_to_temp", side_effect=fake_extract
-            ):
+                punar, "validate_archive", return_value=True
+            ), patch.object(punar, "extract_to_temp", side_effect=fake_extract):
                 result = punar.extract_archive("archive.zip")
 
             self.assertEqual(result.finaldir, "project")
