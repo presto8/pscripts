@@ -58,15 +58,18 @@ class PunarValidationCliTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def run_punar(self, *archive_names):
+    def run_punar(self, *archive_names, verbose=False):
         archives = []
         for name in archive_names:
             archive = self.root / name
             archive.write_bytes(b"fixture archive")
             archives.append(str(archive))
 
+        command = [sys.executable, str(SCRIPT)]
+        if verbose:
+            command.append("--verbose")
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), *archives],
+            [*command, *archives],
             cwd=self.root,
             env=self.env,
             capture_output=True,
@@ -77,13 +80,13 @@ class PunarValidationCliTests(unittest.TestCase):
 
     def test_cli_validates_each_supported_format_before_extracting(self):
         cases = (
-            ("valid.zip", "7z", "t", "x"),
-            ("valid.7z", "7z", "t", "x"),
-            ("valid.rar", "unrar", "t", "x"),
-            ("valid.tar.gz", "tar", "tf", "xf"),
+            ("valid.zip", "unzip", ["-t"], ["-o"]),
+            ("valid.7z", "7z", ["t"], ["x"]),
+            ("valid.rar", "unrar", ["t"], ["x"]),
+            ("valid.tar.gz", "tar", ["tf"], ["xf"]),
         )
 
-        for name, tool, validation_arg, extraction_arg in cases:
+        for name, tool, validation_args, extraction_args in cases:
             with self.subTest(archive=name):
                 self.log.unlink(missing_ok=True)
                 result, events = self.run_punar(name)
@@ -93,8 +96,8 @@ class PunarValidationCliTests(unittest.TestCase):
                 self.assertEqual(
                     events,
                     [
-                        [tool, [validation_arg, archive_path]],
-                        [tool, [extraction_arg, archive_path]],
+                        [tool, [*validation_args, archive_path]],
+                        [tool, [*extraction_args, archive_path]],
                     ],
                 )
 
@@ -106,12 +109,27 @@ class PunarValidationCliTests(unittest.TestCase):
         self.assertEqual(
             events,
             [
-                ["7z", ["t", str(self.root / "corrupt.zip")]],
+                ["unzip", ["-t", str(self.root / "corrupt.zip")]],
                 ["tar", ["tf", str(self.root / "valid.tar")]],
                 ["tar", ["xf", str(self.root / "valid.tar")]],
             ],
         )
         self.assertFalse(any(path.is_dir() and path.name.startswith("corrupt.") for path in self.root.iterdir()))
+
+    def test_verbose_logs_command_boundaries_and_suppresses_debug_by_default(self):
+        result, _ = self.run_punar("valid.zip", verbose=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        debug_lines = [line for line in result.stderr.splitlines() if "[PUNAR-DEBUG]" in line]
+        self.assertTrue(any("validate start" in line and "'unzip', '-t'" in line for line in debug_lines))
+        self.assertTrue(any("validate done" in line for line in debug_lines))
+        self.assertTrue(any("extract start" in line and "'unzip', '-o'" in line for line in debug_lines))
+        self.assertTrue(any("extract done" in line for line in debug_lines))
+
+        self.log.unlink()
+        normal_result, _ = self.run_punar("normal.zip")
+        self.assertEqual(normal_result.returncode, 0, normal_result.stderr)
+        self.assertNotIn("[PUNAR-DEBUG]", normal_result.stderr)
 
     def test_cli_validates_extensionless_zip_with_unzip_test_mode(self):
         result, events = self.run_punar("extensionless")
@@ -122,7 +140,7 @@ class PunarValidationCliTests(unittest.TestCase):
             events,
             [
                 ["unzip", ["-t", archive_path]],
-                ["unzip", [archive_path]],
+                ["unzip", ["-o", archive_path]],
             ],
         )
 

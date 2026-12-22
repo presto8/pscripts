@@ -28,7 +28,7 @@ class ParsePathSuffixTests(unittest.TestCase):
 
         self.assertEqual(parsed.basepath, "clip")
         self.assertEqual(parsed.extension, ".data")
-        self.assertEqual(parsed.extract_command, "unzip")
+        self.assertEqual(parsed.extract_command, "unzip -o")
 
 
 if __name__ == "__main__":

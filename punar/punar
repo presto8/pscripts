@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -26,18 +27,59 @@ def parse_args():
     return parser.parse_args()
 
 
+def debug(message: str):
+    if not getattr(globals().get("ARGS"), "verbose", False):
+        return
+    timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+    print(f"[PUNAR-DEBUG] {timestamp} {message}", file=sys.stderr, flush=True)
+
+
+def run_command(command: list[str], stage: str, **kwargs) -> subprocess.CompletedProcess:
+    debug(f"{stage} start command={command!r} cwd={os.getcwd()!r}")
+    started = time.perf_counter()
+    try:
+        result = subprocess.run(command, **kwargs)
+    except BaseException as error:
+        elapsed = time.perf_counter() - started
+        debug(f"{stage} failed elapsed={elapsed:.3f}s error={error!r}")
+        raise
+    elapsed = time.perf_counter() - started
+    debug(f"{stage} done elapsed={elapsed:.3f}s returncode={getattr(result, 'returncode', 'unknown')}")
+    return result
+
+
+def run_check_output(command: list[str], stage: str) -> bytes:
+    debug(f"{stage} start command={command!r} cwd={os.getcwd()!r}")
+    started = time.perf_counter()
+    try:
+        output = subprocess.check_output(command)
+    except BaseException as error:
+        elapsed = time.perf_counter() - started
+        debug(f"{stage} failed elapsed={elapsed:.3f}s error={error!r}")
+        raise
+    elapsed = time.perf_counter() - started
+    debug(f"{stage} done elapsed={elapsed:.3f}s returncode=0")
+    return output
+
+
 def main():
     failed = False
     for path in ARGS.archives:
+        debug(f"archive start path={path!r}")
+        started = time.perf_counter()
         result = extract_archive(path)
         if result is None:
             failed = True
+            debug(f"archive skipped elapsed={time.perf_counter() - started:.3f}s path={path!r}")
             continue
         print(f"{path} -> {result.finaldir} [{result.filecount} files]")
         if ARGS.rm:
+            debug(f"remove start path={path!r}")
             os.unlink(path)
+            debug(f"remove done path={path!r}")
             print(f"removed {path}")
         print(f'cd "{result.finaldir}"')
+        debug(f"archive done elapsed={time.perf_counter() - started:.3f}s path={path!r}")
     return int(failed)
 
 
@@ -101,7 +143,7 @@ def get_extractor(path) -> Extractor | None:
 
 def parse_path(path) -> Optional[ParsedPath]:
     extensions = {
-        ".zip": "7z x",
+        ".zip": "unzip -o",
         ".tar": "tar xf",
         ".tar.bz2": "tar xf",
         ".tar.gz": "tar xf",
@@ -114,7 +156,7 @@ def parse_path(path) -> Optional[ParsedPath]:
     }
 
     filetypes = {
-        b"Zip archive data": "unzip",
+        b"Zip archive data": "unzip -o",
     }
 
     matched_extension = ""
@@ -124,7 +166,7 @@ def parse_path(path) -> Optional[ParsedPath]:
             break
     else:
         # try and guess filetype
-        result = subprocess.run(["file", path], capture_output=True)
+        result = run_command(["file", path], "identify", capture_output=True)
         for type_, cmd in filetypes.items():
             if type_ in result.stdout:
                 break
@@ -133,23 +175,30 @@ def parse_path(path) -> Optional[ParsedPath]:
         matched_extension = os.path.splitext(os.path.basename(path))[1]
 
     basename = os.path.basename(path)
-    return ParsedPath(user_input=path,
-                      abspath=os.path.abspath(path),
-                      extension=matched_extension,
-                      extract_command=cmd,
-                      basepath=basename[:-len(matched_extension)] if matched_extension else basename,
-                      basedir=os.path.dirname(os.path.abspath(path)))
+    parsed = ParsedPath(user_input=path,
+                        abspath=os.path.abspath(path),
+                        extension=matched_extension,
+                        extract_command=cmd,
+                        basepath=basename[:-len(matched_extension)] if matched_extension else basename,
+                        basedir=os.path.dirname(os.path.abspath(path)))
+    debug(f"identified archive path={path!r} format={matched_extension!r} command={cmd!r}")
+    return parsed
 
 
 def extract_to_temp(parsed: ParsedPath):
     extract_dir = os.path.join(parsed.basedir, parsed.basepath + "." + datetime.now().strftime("%Y-%m-%dT%H.%M.%S.%f"))
+    debug(f"extract directory create start path={extract_dir!r}")
     assert not os.path.exists(extract_dir)
     os.makedirs(extract_dir)
+    debug(f"extract directory create done path={extract_dir!r}")
     try:
         with cwd(extract_dir):
-            subprocess.check_output(parsed.extract_command.split() + [parsed.abspath])
+            command = parsed.extract_command.split() + [parsed.abspath]
+            run_check_output(command, "extract")
     except BaseException:
+        debug(f"extract cleanup start path={extract_dir!r}")
         shutil.rmtree(extract_dir)
+        debug(f"extract cleanup done path={extract_dir!r}")
         raise
     parsed.extractedpath = extract_dir
 
@@ -159,6 +208,7 @@ def outer_dir_check(parsed: ParsedPath):
     a level and then remove the single directory."""
     if parsed.extractedpath is None:
         raise RuntimeError("archive has not been extracted")
+    debug(f"outer directory check start path={parsed.extractedpath!r}")
     with os.scandir(parsed.extractedpath) as entries:
         contents = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
     if len(contents) == 1 and contents[0][1]:
@@ -167,10 +217,14 @@ def outer_dir_check(parsed: ParsedPath):
             os.rename(os.path.join(parsed.extractedpath, contents[0][0]), candidate)
             os.rmdir(parsed.extractedpath)
             parsed.extractedpath = candidate
+    debug(f"outer directory check done entries={len(contents)} path={parsed.extractedpath!r}")
 
 
 def get_file_count(path):
-    return len(list(scantree(path)))
+    debug(f"file count start path={path!r}")
+    count = len(list(scantree(path)))
+    debug(f"file count done count={count} path={path!r}")
+    return count
 
 
 def cull_macosx_dirs(root) -> int:
@@ -192,6 +246,7 @@ def cull_macosx_dirs(root) -> int:
 def cull(parsed: ParsedPath):
     if ARGS.cull is False:
         return
+    debug(f"cull start path={parsed.extractedpath!r}")
     parsed.culled_count += cull_macosx_dirs(parsed.extractedpath)
     for path in scantree(parsed.extractedpath):
         if path.name not in {"desktop.ini", "Thumbs.db", ".DS_Store"}:
@@ -200,6 +255,7 @@ def cull(parsed: ParsedPath):
         print(f"culled: {path.path}")
         os.remove(path)
         parsed.culled_count += 1
+    debug(f"cull done removed={parsed.culled_count} path={parsed.extractedpath!r}")
 
 
 def validate_archive(parsed: ParsedPath) -> bool:
@@ -210,8 +266,9 @@ def validate_archive(parsed: ParsedPath) -> bool:
         "tar": ["tf"],
     }
     extractor = parsed.extract_command.split()[0]
-    result = subprocess.run(
+    result = run_command(
         [extractor, *validation_args[extractor], parsed.abspath],
+        "validate",
         capture_output=True,
         text=True,
     )
@@ -226,6 +283,7 @@ def validate_archive(parsed: ParsedPath) -> bool:
 
 
 def extract_archive(path) -> ExtractArchiveResult | None:
+    debug(f"parse start path={path!r}")
     parsed = parse_path(path)
     if parsed is None:
         print(f"unsupported archive: {path}, skipping", file=sys.stderr)
@@ -235,11 +293,13 @@ def extract_archive(path) -> ExtractArchiveResult | None:
         return None
 
     extract_to_temp(parsed)
+    debug(f"post-extract processing start path={parsed.extractedpath!r}")
     cull(parsed)
     outer_dir_check(parsed)
 
     finaldir = os.path.basename(parsed.extractedpath)
     filecount = get_file_count(parsed.extractedpath)
+    debug(f"post-extract processing done path={parsed.extractedpath!r} files={filecount}")
     return ExtractArchiveResult(finaldir=finaldir, filecount=filecount)
 
 
