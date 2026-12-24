@@ -24,6 +24,7 @@ def parse_args():
     parser.add_argument('--verbose', default=False, action='store_true', help='show more detailed messages')
     parser.add_argument('--cull', default=False, action='store_true', help='cull unwanted files when extracting archives (__MACOSX, .DS_Store, ...)')
     parser.add_argument('--rm', default=False, action='store_true', help='remove archive file upon successful extraction')
+    parser.add_argument('--allow-corrupt', default=False, action='store_true', help='extract archives even if validation or extraction reports corruption')
     return parser.parse_args()
 
 
@@ -48,11 +49,12 @@ def run_command(command: list[str], stage: str, **kwargs) -> subprocess.Complete
     return result
 
 
-def run_check_output(command: list[str], stage: str) -> bytes:
+def run_check_output(command: list[str], stage: str, stderr=None) -> bytes:
     debug(f"{stage} start command={command!r} cwd={os.getcwd()!r}")
     started = time.perf_counter()
     try:
-        output = subprocess.check_output(command)
+        kwargs = {"stderr": stderr} if stderr is not None else {}
+        output = subprocess.check_output(command, **kwargs)
     except BaseException as error:
         elapsed = time.perf_counter() - started
         debug(f"{stage} failed elapsed={elapsed:.3f}s error={error!r}")
@@ -113,6 +115,7 @@ class ParsedPath:
     basedir: str
     extractedpath: Optional[str] = None
     culled_count: int = 0
+    extract_log: Optional[str] = None
 
 
 @contextmanager
@@ -185,21 +188,63 @@ def parse_path(path) -> Optional[ParsedPath]:
     return parsed
 
 
+def format_extract_log(parsed: ParsedPath, command: list[str], returncode: int, output: bytes | str | None) -> str:
+    if isinstance(output, bytes):
+        text = output.decode(errors="replace")
+    elif output is None:
+        text = ""
+    else:
+        text = output
+    lines = [
+        f"archive={parsed.abspath}",
+        f"command={command!r}",
+        f"exit={returncode}",
+        "",
+    ]
+    if text:
+        lines.append(text.rstrip("\n"))
+    return "\n".join(lines) + "\n"
+
+
 def extract_to_temp(parsed: ParsedPath):
     extract_dir = os.path.join(parsed.basedir, parsed.basepath + "." + datetime.now().strftime("%Y-%m-%dT%H.%M.%S.%f"))
     debug(f"extract directory create start path={extract_dir!r}")
     assert not os.path.exists(extract_dir)
     os.makedirs(extract_dir)
     debug(f"extract directory create done path={extract_dir!r}")
+    allow_corrupt = getattr(globals().get("ARGS"), "allow_corrupt", False)
+    command = parsed.extract_command.split() + [parsed.abspath]
     try:
         with cwd(extract_dir):
-            command = parsed.extract_command.split() + [parsed.abspath]
-            run_check_output(command, "extract")
+            output = run_check_output(
+                command,
+                "extract",
+                stderr=subprocess.STDOUT if allow_corrupt else None,
+            )
+    except subprocess.CalledProcessError as error:
+        if allow_corrupt and os.listdir(extract_dir):
+            if error.output:
+                text = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output
+                if text.strip():
+                    print(text.rstrip("\n"), file=sys.stderr)
+            print(
+                f"warning: corrupt archive extracted with errors: {parsed.user_input} (exit {error.returncode})",
+                file=sys.stderr,
+            )
+            parsed.extract_log = format_extract_log(parsed, command, error.returncode, error.output)
+            parsed.extractedpath = extract_dir
+            return
+        debug(f"extract cleanup start path={extract_dir!r}")
+        shutil.rmtree(extract_dir)
+        debug(f"extract cleanup done path={extract_dir!r}")
+        raise
     except BaseException:
         debug(f"extract cleanup start path={extract_dir!r}")
         shutil.rmtree(extract_dir)
         debug(f"extract cleanup done path={extract_dir!r}")
         raise
+    if allow_corrupt:
+        parsed.extract_log = format_extract_log(parsed, command, 0, output)
     parsed.extractedpath = extract_dir
 
 
@@ -289,13 +334,20 @@ def extract_archive(path) -> ExtractArchiveResult | None:
         print(f"unsupported archive: {path}, skipping", file=sys.stderr)
         return None
 
-    if not validate_archive(parsed):
+    if getattr(globals().get("ARGS"), "allow_corrupt", False):
+        debug(f"skipping validation path={path!r}")
+    elif not validate_archive(parsed):
         return None
 
     extract_to_temp(parsed)
     debug(f"post-extract processing start path={parsed.extractedpath!r}")
     cull(parsed)
     outer_dir_check(parsed)
+
+    if parsed.extract_log is not None:
+        log_path = os.path.join(parsed.extractedpath, "punar-extract.log")
+        with open(log_path, "w", encoding="utf-8") as log_file:
+            log_file.write(parsed.extract_log)
 
     finaldir = os.path.basename(parsed.extractedpath)
     filecount = get_file_count(parsed.extractedpath)
