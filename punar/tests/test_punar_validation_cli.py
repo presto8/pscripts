@@ -31,6 +31,8 @@ if validation:
     sys.exit(2 if Path(args[-1]).name.startswith("corrupt") else 0)
 
 Path("extracted.txt").write_text("extracted")
+if Path(args[-1]).name.startswith("partial-corrupt"):
+    sys.exit(2)
 '''
 
 
@@ -58,7 +60,7 @@ class PunarValidationCliTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def run_punar(self, *archive_names, verbose=False):
+    def run_punar(self, *archive_names, verbose=False, allow_corrupt=False):
         archives = []
         for name in archive_names:
             archive = self.root / name
@@ -68,6 +70,8 @@ class PunarValidationCliTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPT)]
         if verbose:
             command.append("--verbose")
+        if allow_corrupt:
+            command.append("--allow-corrupt")
         result = subprocess.run(
             [*command, *archives],
             cwd=self.root,
@@ -143,6 +147,27 @@ class PunarValidationCliTests(unittest.TestCase):
                 ["unzip", ["-o", archive_path]],
             ],
         )
+
+    def test_cli_allow_corrupt_extracts_archive_that_fails_validation(self):
+        result, events = self.run_punar("corrupt.zip", allow_corrupt=True)
+        archive_path = str(self.root / "corrupt.zip")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, [["unzip", ["-o", archive_path]]])
+        extracted_dirs = [path for path in self.root.iterdir() if path.is_dir() and path.name.startswith("corrupt.")]
+        self.assertEqual(len(extracted_dirs), 1)
+        self.assertTrue((extracted_dirs[0] / "extracted.txt").exists())
+
+    def test_cli_allow_corrupt_keeps_partial_output_when_extractor_exits_nonzero(self):
+        result, events = self.run_punar("partial-corrupt.zip", allow_corrupt=True)
+        archive_path = str(self.root / "partial-corrupt.zip")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("corrupt", result.stderr.lower())
+        self.assertEqual(events, [["unzip", ["-o", archive_path]]])
+        extracted_dirs = [path for path in self.root.iterdir() if path.is_dir() and path.name.startswith("partial-corrupt.")]
+        self.assertEqual(len(extracted_dirs), 1)
+        self.assertTrue((extracted_dirs[0] / "extracted.txt").exists())
 
 
 if __name__ == "__main__":

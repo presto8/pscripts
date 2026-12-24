@@ -24,6 +24,7 @@ def parse_args():
     parser.add_argument('--verbose', default=False, action='store_true', help='show more detailed messages')
     parser.add_argument('--cull', default=False, action='store_true', help='cull unwanted files when extracting archives (__MACOSX, .DS_Store, ...)')
     parser.add_argument('--rm', default=False, action='store_true', help='remove archive file upon successful extraction')
+    parser.add_argument('--allow-corrupt', default=False, action='store_true', help='extract archives even if validation or extraction reports corruption')
     return parser.parse_args()
 
 
@@ -195,6 +196,18 @@ def extract_to_temp(parsed: ParsedPath):
         with cwd(extract_dir):
             command = parsed.extract_command.split() + [parsed.abspath]
             run_check_output(command, "extract")
+    except subprocess.CalledProcessError as error:
+        if getattr(globals().get("ARGS"), "allow_corrupt", False) and os.listdir(extract_dir):
+            print(
+                f"warning: corrupt archive extracted with errors: {parsed.user_input} (exit {error.returncode})",
+                file=sys.stderr,
+            )
+            parsed.extractedpath = extract_dir
+            return
+        debug(f"extract cleanup start path={extract_dir!r}")
+        shutil.rmtree(extract_dir)
+        debug(f"extract cleanup done path={extract_dir!r}")
+        raise
     except BaseException:
         debug(f"extract cleanup start path={extract_dir!r}")
         shutil.rmtree(extract_dir)
@@ -289,7 +302,9 @@ def extract_archive(path) -> ExtractArchiveResult | None:
         print(f"unsupported archive: {path}, skipping", file=sys.stderr)
         return None
 
-    if not validate_archive(parsed):
+    if getattr(globals().get("ARGS"), "allow_corrupt", False):
+        debug(f"skipping validation path={path!r}")
+    elif not validate_archive(parsed):
         return None
 
     extract_to_temp(parsed)
