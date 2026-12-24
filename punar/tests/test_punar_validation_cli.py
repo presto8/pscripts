@@ -30,8 +30,15 @@ validation = (
 if validation:
     sys.exit(2 if Path(args[-1]).name.startswith("corrupt") else 0)
 
+if Path(args[-1]).name.startswith("partial-dir"):
+    Path("inner").mkdir(exist_ok=True)
+    Path("inner/extracted.txt").write_text("extracted")
+    print("simulated corrupt member warning", file=sys.stderr)
+    sys.exit(2)
+
 Path("extracted.txt").write_text("extracted")
 if Path(args[-1]).name.startswith("partial-corrupt"):
+    print("simulated partial corrupt warning", file=sys.stderr)
     sys.exit(2)
 '''
 
@@ -168,6 +175,24 @@ class PunarValidationCliTests(unittest.TestCase):
         extracted_dirs = [path for path in self.root.iterdir() if path.is_dir() and path.name.startswith("partial-corrupt.")]
         self.assertEqual(len(extracted_dirs), 1)
         self.assertTrue((extracted_dirs[0] / "extracted.txt").exists())
+        log_file = extracted_dirs[0] / "punar-extract.log"
+        self.assertTrue(log_file.exists())
+        self.assertIn("simulated partial corrupt warning", log_file.read_text())
+
+    def test_cli_allow_corrupt_unwraps_single_outer_dir_and_writes_log(self):
+        result, events = self.run_punar("partial-dir.zip", allow_corrupt=True)
+        archive_path = str(self.root / "partial-dir.zip")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, [["unzip", ["-o", archive_path]]])
+        self.assertFalse(any(path.is_dir() and path.name.startswith("partial-dir.") for path in self.root.iterdir()))
+        unwrapped = self.root / "inner"
+        self.assertTrue((unwrapped / "extracted.txt").exists())
+        log_file = unwrapped / "punar-extract.log"
+        self.assertTrue(log_file.exists())
+        log_text = log_file.read_text()
+        self.assertIn("simulated corrupt member warning", log_text)
+        self.assertIn("exit=2", log_text)
 
 
 if __name__ == "__main__":
