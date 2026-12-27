@@ -16,7 +16,7 @@
         {
           default = pkgs.stdenvNoCC.mkDerivation {
             pname = "pscripts";
-            version = "unstable";
+            version = nixpkgs.lib.strings.trim (builtins.readFile ./VERSION);
             src = self;
 
             nativeBuildInputs = [ pkgs.python3 ];

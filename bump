@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Bump pscripts' CalVer version (YYYY.M.D[.N]) in VERSION, commit, and tag."""
+
+import argparse
+import re
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+VERSION_FILE = REPO_ROOT / "VERSION"
+CALVER_RE = re.compile(r"^(\d{4})\.([1-9]\d?)\.([1-9]\d?)(?:\.(\d+))?$")
+
+
+def parse_calver(version: str) -> tuple[date, int]:
+    m = CALVER_RE.match(version.strip())
+    if not m:
+        raise ValueError(f"unsupported version format {version!r}; expected YYYY.M.D or YYYY.M.D.N")
+    year, month, day, seq = m.groups()
+    return date(int(year), int(month), int(day)), int(seq) if seq is not None else 0
+
+
+def next_version(current: str, today: date | None = None) -> str:
+    today = today or date.today()
+    cur_date, seq = parse_calver(current)
+    if cur_date > today:
+        raise ValueError(f"current version {current!r} is ahead of today ({today.isoformat()})")
+    base = f"{today.year}.{today.month}.{today.day}"
+    if cur_date < today:
+        return base
+    return f"{base}.{seq + 1}"
+
+
+def read_version(path: Path = VERSION_FILE) -> str:
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise ValueError(f"empty version file {path}")
+    return text
+
+
+def write_version(new_version: str, path: Path = VERSION_FILE) -> str:
+    old_version = read_version(path)
+    path.write_text(f"{new_version}\n", encoding="utf-8")
+    return old_version
+
+
+def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], text=True, capture_output=True, check=check)
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    version_path: Path = VERSION_FILE,
+    today: date | None = None,
+) -> int:
+    parser = argparse.ArgumentParser(description="Bump pscripts version (YYYY.M.D[.N])")
+    parser.add_argument("-n", "--dry-run", action="store_true", help="show what would be done without modifying files or git")
+    parser.add_argument("--no-git", action="store_true", help="update VERSION only; do not commit or tag")
+    args = parser.parse_args(argv)
+
+    current = read_version(version_path)
+    target = next_version(current, today=today)
+    tag = f"v{target}"
+
+    if not args.no_git:
+        if _git("diff", "--cached", "--quiet", check=False).returncode != 0:
+            print("error: staged changes present in git index; commit or unstage them first", file=sys.stderr)
+            return 1
+        if _git("rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False).returncode == 0:
+            print(f"error: git tag {tag!r} already exists", file=sys.stderr)
+            return 1
+
+    print(f"{current} -> {target}")
+    if args.dry_run:
+        if not args.no_git:
+            print(f"would commit {version_path.name} as 'version: {target}' and tag '{tag}'")
+        return 0
+
+    write_version(target, path=version_path)
+    if not args.no_git:
+        _git("add", str(version_path))
+        _git("commit", "-m", f"version: {target}")
+        _git("tag", "-a", tag, "-m", tag)
+        print(f"committed and tagged {tag}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
