@@ -249,8 +249,8 @@ def extract_to_temp(parsed: ParsedPath):
 
 
 def outer_dir_check(parsed: ParsedPath):
-    """If path contains a single directory, move all files in that directory up
-    a level and then remove the single directory."""
+    """If path contains a single directory, move it up a level and remove the
+    temp directory; otherwise rename the temp directory to the archive basepath."""
     if parsed.extractedpath is None:
         raise RuntimeError("archive has not been extracted")
     debug(f"outer directory check start path={parsed.extractedpath!r}")
@@ -262,6 +262,12 @@ def outer_dir_check(parsed: ParsedPath):
             os.rename(os.path.join(parsed.extractedpath, contents[0][0]), candidate)
             os.rmdir(parsed.extractedpath)
             parsed.extractedpath = candidate
+            debug(f"outer directory check done entries={len(contents)} path={parsed.extractedpath!r}")
+            return
+    candidate = os.path.join(parsed.basedir, parsed.basepath)
+    if not os.path.exists(candidate):
+        os.rename(parsed.extractedpath, candidate)
+        parsed.extractedpath = candidate
     debug(f"outer directory check done entries={len(contents)} path={parsed.extractedpath!r}")
 
 

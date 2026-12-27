@@ -161,9 +161,9 @@ class PunarValidationCliTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(events, [["unzip", ["-o", archive_path]]])
-        extracted_dirs = [path for path in self.root.iterdir() if path.is_dir() and path.name.startswith("corrupt.")]
-        self.assertEqual(len(extracted_dirs), 1)
-        self.assertTrue((extracted_dirs[0] / "extracted.txt").exists())
+        self.assertFalse(any(path.is_dir() and path.name.startswith("corrupt.") for path in self.root.iterdir()))
+        extracted_dir = self.root / "corrupt"
+        self.assertTrue((extracted_dir / "extracted.txt").exists())
 
     def test_cli_allow_corrupt_keeps_partial_output_when_extractor_exits_nonzero(self):
         result, events = self.run_punar("partial-corrupt.zip", allow_corrupt=True)
@@ -172,10 +172,10 @@ class PunarValidationCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("corrupt", result.stderr.lower())
         self.assertEqual(events, [["unzip", ["-o", archive_path]]])
-        extracted_dirs = [path for path in self.root.iterdir() if path.is_dir() and path.name.startswith("partial-corrupt.")]
-        self.assertEqual(len(extracted_dirs), 1)
-        self.assertTrue((extracted_dirs[0] / "extracted.txt").exists())
-        log_file = extracted_dirs[0] / "punar-extract.log"
+        self.assertFalse(any(path.is_dir() and path.name.startswith("partial-corrupt.") for path in self.root.iterdir()))
+        extracted_dir = self.root / "partial-corrupt"
+        self.assertTrue((extracted_dir / "extracted.txt").exists())
+        log_file = extracted_dir / "punar-extract.log"
         self.assertTrue(log_file.exists())
         self.assertIn("simulated partial corrupt warning", log_file.read_text())
 
